@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.artifact_helpers import build_saved_run
+
 
 @pytest.fixture(autouse=True)
 def isolated_trace_database(
@@ -36,3 +38,9 @@ def isolated_ood_configuration(
 ) -> None:
     """OOD gerektiren testler kendi paketini açıkça tanımlasın."""
     monkeypatch.delenv("ML_OOD_DIR", raising=False)
+
+
+@pytest.fixture
+def saved_run(tmp_path: Path) -> Path:
+    """Gerçek deneyden bağımsız, küçük bir model paketi oluştur."""
+    return build_saved_run(tmp_path)
