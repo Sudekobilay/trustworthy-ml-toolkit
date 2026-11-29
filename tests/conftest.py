@@ -38,6 +38,9 @@ def isolated_ood_configuration(
 ) -> None:
     """OOD gerektiren testler kendi paketini açıkça tanımlasın."""
     monkeypatch.delenv("ML_OOD_DIR", raising=False)
+    monkeypatch.delenv("ML_EXPLAIN_DIR", raising=False)
+    monkeypatch.delenv("ML_RUN_DIR", raising=False)
+    monkeypatch.delenv("ML_TRACE_READ_KEY", raising=False)
 
 
 @pytest.fixture
