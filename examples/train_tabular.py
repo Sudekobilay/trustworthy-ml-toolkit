@@ -6,7 +6,6 @@ import argparse
 import copy
 import json
 import tempfile
-from collections.abc import Iterator
 from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
@@ -15,29 +14,12 @@ import torch
 
 from core_engine.data_pipeline.dataset import (
     SyntheticParquetDataset,
-    TensorBatch,
 )
 from core_engine.data_pipeline.splitting import SplitConfig
+from core_engine.features.prepared_batches import prepared_batches
 from core_engine.features.preprocessing_bundle import load_preprocessing_bundle
-from core_engine.features.standardization import StreamingStandardizer
 from core_engine.ml_engine.models import TabularMLP
 from core_engine.ml_engine.training import run_epoch
-
-
-def prepared_batches(
-    dataset: SyntheticParquetDataset,
-    scaler: StreamingStandardizer,
-) -> Iterator[TensorBatch]:
-    """Öğrenilmiş dönüşümü uygula; istatistikleri yeniden öğrenme."""
-    for batch in dataset:
-        yield TensorBatch(
-            record_id=batch["record_id"],
-            numerical=torch.from_numpy(
-                scaler.transform(batch["numerical"].numpy())
-            ),
-            categorical=batch["categorical"],
-            target=batch["target"],
-        )
 
 
 def main() -> None:

@@ -3,37 +3,20 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
 from pathlib import Path
 
 import torch
 
 from core_engine.data_pipeline.dataset import (
     SyntheticParquetDataset,
-    TensorBatch,
 )
 from core_engine.data_pipeline.splitting import SplitConfig
-from core_engine.features.standardization import StreamingStandardizer
+from core_engine.features.prepared_batches import prepared_batches
 from core_engine.ml_engine.artifacts import (
     load_verified_artifacts as load_artifacts,
 )
 from core_engine.ml_engine.baselines import ConstantBinaryModel
 from core_engine.ml_engine.training import run_epoch
-
-
-def prepared_batches(
-    dataset: SyntheticParquetDataset,
-    scaler: StreamingStandardizer,
-) -> Iterator[TensorBatch]:
-    for batch in dataset:
-        yield TensorBatch(
-            record_id=batch["record_id"],
-            numerical=torch.from_numpy(
-                scaler.transform(batch["numerical"].numpy())
-            ),
-            categorical=batch["categorical"],
-            target=batch["target"],
-        )
 
 
 def main() -> None:

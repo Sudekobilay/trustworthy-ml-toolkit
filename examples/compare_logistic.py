@@ -13,6 +13,7 @@ import torch
 
 from core_engine.data_pipeline.dataset import SyntheticParquetDataset
 from core_engine.data_pipeline.splitting import SplitConfig
+from core_engine.features.prepared_batches import prepared_batches
 from core_engine.ml_engine.artifacts import (
     load_verified_artifacts as load_artifacts,
 )
@@ -22,7 +23,6 @@ from core_engine.ml_engine.baselines import (
 )
 from core_engine.ml_engine.evaluation import evaluate_binary
 from core_engine.ml_engine.training import run_epoch
-from examples.train_tabular import prepared_batches
 
 
 def main() -> None:
