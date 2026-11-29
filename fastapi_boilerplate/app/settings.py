@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,6 +57,18 @@ class AppSettings:
         if not math.isfinite(window) or window <= 0:
             raise ValueError(
                 "ML_PREDICTION_WINDOW_SECONDS sonlu ve pozitif olmalıdır."
+            )
+
+        # Tahmin ve okuma yetkileri ayrı tutulur. Aynı anahtar verilirse
+        # tahmin yapabilen herkes geçmiş kayıtları da okuyabilirdi.
+        predict_key = env.get("ML_PREDICT_KEY", "")
+        read_key = env.get("ML_TRACE_READ_KEY", "")
+        if predict_key and read_key and secrets.compare_digest(
+            predict_key.encode("utf-8"),
+            read_key.encode("utf-8"),
+        ):
+            raise ValueError(
+                "ML_PREDICT_KEY ve ML_TRACE_READ_KEY farklı olmalıdır."
             )
 
         return cls(

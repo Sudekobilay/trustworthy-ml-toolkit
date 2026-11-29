@@ -57,3 +57,31 @@ def test_invalid_limits(field: str, value: str) -> None:
 
     with pytest.raises(ValueError, match=field):
         AppSettings.from_env(environment)
+
+
+
+def test_identical_access_keys_are_rejected() -> None:
+    """Tahmin ve okuma anahtarı aynıysa servis başlamamalı."""
+    environment = {
+        **base_environment(),
+        "ML_PREDICT_KEY": "same-test-key",
+        "ML_TRACE_READ_KEY": "same-test-key",
+    }
+
+    with pytest.raises(ValueError, match="farklı olmalıdır"):
+        AppSettings.from_env(environment)
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        {"ML_PREDICT_KEY": "predict-test-key", "ML_TRACE_READ_KEY": "read-test-key"},
+        {"ML_PREDICT_KEY": "predict-test-key"},
+        {},
+    ],
+)
+def test_different_or_missing_access_keys_are_accepted(
+    keys: dict[str, str],
+) -> None:
+    """Farklı anahtarlar ya da tanımsız anahtar başlangıcı engellememeli."""
+    AppSettings.from_env({**base_environment(), **keys})
