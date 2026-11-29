@@ -157,3 +157,41 @@ def write_ood_manifest(directory: Path) -> None:
         json.dumps(manifest),
         encoding="utf-8",
     )
+
+
+def prepare_bound_background(saved_run: Path) -> Path:
+    """Küçük model fixture'ı için modelle eşleşen açıklama arka planı."""
+    write_manifest(saved_run)
+    directory = saved_run / "explain"
+    directory.mkdir()
+
+    model_manifest = build_manifest(
+        saved_run,
+        ["model_state.pt", "preprocessing.json", "report.json"],
+    )
+    record = {
+        "format_version": 1,
+        "method": "exact_shapley_interventional",
+        "output_space": "probability",
+        "feature_names": ["feature_1", "feature_2"],
+        "category_name": "category_id",
+        "numerical": [[1.0, 2.0], [3.0, 4.0], [2.0, 3.0]],
+        "categories": [0, 1, 2],
+        "selection": {"split": "train", "seed": 0, "size": 3},
+        "model_binding": {
+            "artifact_id": saved_run.name,
+            "files": model_manifest["files"],
+        },
+        "test_evaluated": False,
+    }
+    (directory / "background.json").write_text(json.dumps(record), encoding="utf-8")
+    write_background_manifest(directory)
+    return directory
+
+
+def write_background_manifest(directory: Path) -> None:
+    manifest = build_manifest(directory, ["background.json"])
+    (directory / "integrity_manifest.json").write_text(
+        json.dumps(manifest),
+        encoding="utf-8",
+    )
