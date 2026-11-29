@@ -1,6 +1,6 @@
 """Sentetik model API'sinin istek ve yanıt sözleşmeleri."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -45,6 +45,21 @@ class OODResponse(BaseModel):
     bundle_sha256: str | None = None
 
 
+class TrustResponse(BaseModel):
+    """Kayıt başına güven durumu: reliable, uncertain, abstain, human_review.
+
+    Pay = |olasılık - 0.5|. OOD işaretli kayıt her zaman human_review olur.
+    Bu durum yanıtta döner; veritabanına henüz kaydedilmez.
+    """
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    policy: str = "probability_margin_v1"
+    abstain_margin: Annotated[float, Field(ge=0, le=0.5)]
+    reliable_margin: Annotated[float, Field(ge=0, le=0.5)]
+    statuses: list[Literal["reliable", "uncertain", "abstain", "human_review"]]
+
+
 class PredictionResponse(BaseModel):
     """Tahmin olasılıkları ve isteğe bağlı OOD uyarıları."""
 
@@ -56,6 +71,7 @@ class PredictionResponse(BaseModel):
     probabilities: list[Annotated[float, Field(ge=0, le=1)]]
     calibrated: bool = False
     ood: OODResponse | None = None
+    trust: TrustResponse | None = None
 
 
 class ModelInfoResponse(BaseModel):

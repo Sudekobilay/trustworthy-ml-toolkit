@@ -248,6 +248,8 @@ def test_api_returns_ood_warnings_without_blocking_prediction(
     assert len(result["probabilities"]) == 2
     assert result["ood"]["mode"] == "warn"
     assert result["ood"]["flagged"] == [False, True]
+    # OOD işaretli kayıt, olasılığından bağımsız olarak insana yönlendirilir.
+    assert result["trust"]["statuses"][1] == "human_review"
     assert result["ood"]["scores"][1] > result["ood"]["threshold"]
     assert result["ood"]["scores"][0] <= result["ood"]["threshold"]
     # Yanıt, kullanılan OOD paketinin manifest özetini taşımalı.

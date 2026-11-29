@@ -70,6 +70,13 @@ def test_prediction_response(client) -> None:
     assert result["probabilities"] == pytest.approx([0.7])
     assert result["calibrated"] is False
     assert result["request_id"]
+    # 0.7 olasılığın payı 0.2: 0.10 <= 0.2 < 0.30 -> uncertain
+    assert result["trust"] == {
+        "policy": "probability_margin_v1",
+        "abstain_margin": 0.10,
+        "reliable_margin": 0.30,
+        "statuses": ["uncertain"],
+    }
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,7 @@ import numpy as np
 from fastapi import Depends, FastAPI, HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
+from core_engine.ml_engine.abstention import AbstentionPolicy
 from core_engine.ml_engine.explain import explain_tabular
 from core_engine.ml_engine.explain_bundle import load_bound_background
 from core_engine.ml_engine.prediction import TabularPredictor
@@ -30,8 +31,13 @@ from fastapi_boilerplate.app.schemas import (
     PredictionResponse,
     PredictionTraceResponse,
     RecordExplanation,
+    TrustResponse,
 )
 from fastapi_boilerplate.app.settings import AppSettings
+
+# Gerçek modelin validation kapsama-doğruluk eğrisinden seçildi
+# (examples/abstention_curve.py). Model değişirse yeniden ölçülmelidir.
+TRUST_POLICY = AbstentionPolicy(abstain_margin=0.10, reliable_margin=0.30)
 
 
 def create_app() -> FastAPI:
@@ -235,12 +241,27 @@ def create_app() -> FastAPI:
                 detail="Girdiler model tarafından işlenemedi.",
             ) from error
 
+        flagged = (
+            ood_result.flagged
+            if ood_result is not None
+            else [False] * len(probabilities)
+        )
+        trust = TrustResponse(
+            abstain_margin=TRUST_POLICY.abstain_margin,
+            reliable_margin=TRUST_POLICY.reliable_margin,
+            statuses=[
+                TRUST_POLICY.decide(float(p), bool(f)).value
+                for p, f in zip(probabilities.tolist(), flagged, strict=True)
+            ],
+        )
+
         response = PredictionResponse(
             request_id=str(uuid4()),
             artifact_id=app.state.artifact_id,
             probabilities=probabilities.tolist(),
             calibrated=False,
             ood=ood_result,
+            trust=trust,
         )
 
         try:
