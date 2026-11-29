@@ -80,3 +80,39 @@ class PredictionTraceResponse(BaseModel):
     calibrated: bool
     # OOD verisi olmayan eski kayıtlarda ve OOD kapalıyken None döner.
     ood: OODResponse | None = None
+
+
+
+class ExplanationRequest(BaseModel):
+    """Açıklama hesaplaması pahalıdır; istek başına 1–8 kayıt."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    records: Annotated[
+        list[PredictionRecord],
+        Field(min_length=1, max_length=8),
+    ]
+
+
+class RecordExplanation(BaseModel):
+    """Tek kaydın tahmini ve özellik katkıları (olasılık puanı olarak)."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    prediction: Annotated[float, Field(ge=0, le=1)]
+    contributions: dict[str, float]
+    # OOD yapılandırılmışsa: bu kayıt eğitim dağılımının dışında mı?
+    ood_flagged: bool | None = None
+
+
+class ExplanationResponse(BaseModel):
+    """Shapley açıklamaları; katkılar toplamı = tahmin - base_value."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    artifact_id: str
+    method: str = "exact_shapley_interventional"
+    base_value: Annotated[float, Field(ge=0, le=1)]
+    background_sha256: str
+    explanations: list[RecordExplanation]
+    warning: str | None = None

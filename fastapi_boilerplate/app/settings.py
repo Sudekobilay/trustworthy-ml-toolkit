@@ -19,6 +19,7 @@ class AppSettings:
     prediction_limit: int = 60
     prediction_window_seconds: float = 60.0
     ood_directory: Path | None = None
+    explain_directory: Path | None = None
 
     @classmethod
     def from_env(
@@ -31,6 +32,7 @@ class AppSettings:
         run_directory = env.get("ML_RUN_DIR", "").strip()
         trace_database = env.get("ML_TRACE_DB", "").strip()
         ood_directory = env.get("ML_OOD_DIR", "").strip()
+        explain_directory = env.get("ML_EXPLAIN_DIR", "").strip()
         if not run_directory:
             raise ValueError("ML_RUN_DIR ortam değişkeni tanımlanmalıdır.")
 
@@ -78,5 +80,8 @@ class AppSettings:
             prediction_window_seconds=window,
             ood_directory=(
                 Path(ood_directory).resolve() if ood_directory else None
+            ),
+            explain_directory=(
+                Path(explain_directory).resolve() if explain_directory else None
             ),
         )

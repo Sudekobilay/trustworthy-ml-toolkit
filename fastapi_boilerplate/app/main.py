@@ -11,6 +11,8 @@ import numpy as np
 from fastapi import Depends, FastAPI, HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
+from core_engine.ml_engine.explain import explain_tabular
+from core_engine.ml_engine.explain_bundle import load_bound_background
 from core_engine.ml_engine.prediction import TabularPredictor
 from core_engine.security.ood_bundle import load_bound_ood
 from core_engine.security.rate_limit import SlidingWindowLimiter
@@ -20,11 +22,14 @@ from fastapi_boilerplate.app.access import (
     require_trace_read_access,
 )
 from fastapi_boilerplate.app.schemas import (
+    ExplanationRequest,
+    ExplanationResponse,
     ModelInfoResponse,
     OODResponse,
     PredictionRequest,
     PredictionResponse,
     PredictionTraceResponse,
+    RecordExplanation,
 )
 from fastapi_boilerplate.app.settings import AppSettings
 
@@ -50,6 +55,17 @@ def create_app() -> FastAPI:
             else None
         )
 
+        # Açıklama arka planı isteğe bağlıdır; verilirse modele bağlılığı
+        # başlangıçta doğrulanır, başarısızsa servis başlamaz.
+        background = (
+            load_bound_background(
+                settings.explain_directory,
+                settings.run_directory,
+            )
+            if settings.explain_directory is not None
+            else None
+        )
+
         limiter = SlidingWindowLimiter(
             limit=settings.prediction_limit,
             window_seconds=settings.prediction_window_seconds,
@@ -58,6 +74,7 @@ def create_app() -> FastAPI:
 
         app.state.predictor = predictor
         app.state.ood_bundle = ood_bundle
+        app.state.explain_background = background
         app.state.trace_store = store
         app.state.artifact_id = settings.run_directory.name
         app.state.prediction_limiter = limiter
@@ -67,6 +84,7 @@ def create_app() -> FastAPI:
         finally:
             app.state.predictor = None
             app.state.ood_bundle = None
+            app.state.explain_background = None
             app.state.trace_store = None
             app.state.prediction_limiter = None
             store.close()
@@ -79,6 +97,7 @@ def create_app() -> FastAPI:
 
     app.state.predictor = None
     app.state.ood_bundle = None
+    app.state.explain_background = None
     app.state.trace_store = None
     app.state.prediction_limiter = None
 
@@ -243,6 +262,91 @@ def create_app() -> FastAPI:
             ) from error
 
         return response
+
+    @app.post(
+        "/explain",
+        response_model=ExplanationResponse,
+        dependencies=[Depends(enforce_prediction_limit)],
+    )
+    def explain(payload: ExplanationRequest) -> ExplanationResponse:
+        """Tahminleri tam Shapley değerleriyle açıkla; kayıt tutulmaz.
+
+        Her kayıt için 2^3 = 8 alt küme x arka plan boyutu kadar model
+        çağrısı yapılır. Bu yüzden istek başına en fazla 8 kayıt kabul edilir
+        ve istek tahmin kotasından düşer.
+        """
+        predictor = app.state.predictor
+        background = app.state.explain_background
+        ood_bundle = app.state.ood_bundle
+
+        if predictor is None:
+            raise HTTPException(status_code=503, detail="Servis hazır değil.")
+
+        if background is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Açıklama için arka plan paketi yapılandırılmamış.",
+            )
+
+        feature_names = list(background.feature_names)
+        numerical = np.array(
+            [[record.feature_1, record.feature_2] for record in payload.records],
+            dtype=np.float64,
+        )
+
+        flags: list[bool | None] = [None] * len(payload.records)
+        if ood_bundle is not None:
+            if ood_bundle.feature_names != tuple(feature_names):
+                raise HTTPException(
+                    status_code=503,
+                    detail="OOD özellik yapılandırması uyumsuz.",
+                )
+            scores = ood_bundle.detector.score_samples(numerical)
+            flags = [bool(flag) for flag in ood_bundle.policy.flag(scores)]
+
+        explanations = []
+        base_value = 0.0
+        try:
+            for values, record, flag in zip(
+                numerical, payload.records, flags, strict=True
+            ):
+                result = explain_tabular(
+                    predictor,
+                    feature_names,
+                    background.category_name,
+                    values,
+                    record.category_id,
+                    background.numerical,
+                    background.categories,
+                )
+                base_value = result.base_value
+                explanations.append(
+                    RecordExplanation(
+                        prediction=result.prediction,
+                        contributions=result.contributions,
+                        ood_flagged=flag,
+                    )
+                )
+        except (ValueError, TypeError) as error:
+            raise HTTPException(
+                status_code=422,
+                detail="Girdiler model tarafından işlenemedi.",
+            ) from error
+
+        warning = (
+            "OOD olarak işaretlenen kayıtların tahmini ve açıklaması "
+            "güvenilir değildir."
+            if any(flags)
+            else None
+        )
+
+        return ExplanationResponse(
+            artifact_id=app.state.artifact_id,
+            base_value=base_value,
+            background_sha256=background.bundle_sha256,
+            explanations=explanations,
+            warning=warning,
+        )
 
     @app.get(
         "/predictions/{request_id}",
