@@ -36,7 +36,12 @@ storage = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["core_engine", "core_engine.*"]
+include = [
+    "core_engine",
+    "core_engine.*",
+    "fastapi_boilerplate",
+    "fastapi_boilerplate.*",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
