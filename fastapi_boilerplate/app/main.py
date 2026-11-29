@@ -1,0 +1,278 @@
+"""Yapılandırılabilir tahmin, OOD uyarısı ve kalıcı kayıt API'si."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from uuid import UUID, uuid4
+
+import numpy as np
+from fastapi import Depends, FastAPI, HTTPException
+from sqlalchemy.exc import SQLAlchemyError
+
+from core_engine.ml_engine.prediction import TabularPredictor
+from core_engine.security.ood_bundle import load_bound_ood
+from core_engine.security.rate_limit import SlidingWindowLimiter
+from core_engine.tracing.store import PredictionTraceStore
+from fastapi_boilerplate.app.access import (
+    require_prediction_access,
+    require_trace_read_access,
+)
+from fastapi_boilerplate.app.schemas import (
+    ModelInfoResponse,
+    OODResponse,
+    PredictionRequest,
+    PredictionResponse,
+    PredictionTraceResponse,
+)
+from fastapi_boilerplate.app.settings import AppSettings
+
+
+def create_app() -> FastAPI:
+    """Her uygulama için bağımsız kaynaklar oluştur."""
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """Ayarları doğrula, kaynakları yükle ve kapanışta temizle."""
+        settings = AppSettings.from_env()
+
+        predictor = TabularPredictor(settings.run_directory)
+
+        # OOD klasörü yapılandırılmışsa model bağlantısı doğrulanır.
+        # Kontrol başarısızsa servis istek kabul etmeye başlamaz.
+        ood_bundle = (
+            load_bound_ood(
+                settings.ood_directory,
+                settings.run_directory,
+            )
+            if settings.ood_directory is not None
+            else None
+        )
+
+        limiter = SlidingWindowLimiter(
+            limit=settings.prediction_limit,
+            window_seconds=settings.prediction_window_seconds,
+        )
+        store = PredictionTraceStore(settings.trace_database)
+
+        app.state.predictor = predictor
+        app.state.ood_bundle = ood_bundle
+        app.state.trace_store = store
+        app.state.artifact_id = settings.run_directory.name
+        app.state.prediction_limiter = limiter
+
+        try:
+            yield
+        finally:
+            app.state.predictor = None
+            app.state.ood_bundle = None
+            app.state.trace_store = None
+            app.state.prediction_limiter = None
+            store.close()
+
+    app = FastAPI(
+        title="Trustworthy ML Toolkit — Prediction API",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+
+    app.state.predictor = None
+    app.state.ood_bundle = None
+    app.state.trace_store = None
+    app.state.prediction_limiter = None
+
+    def enforce_prediction_limit(
+        access: None = Depends(require_prediction_access),
+    ) -> None:
+        """Erişim kontrolünden geçen isteğin kotasını kontrol et."""
+        limiter = app.state.prediction_limiter
+
+        if limiter is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Servis hazır değil.",
+            )
+
+        retry_after = limiter.acquire()
+
+        if retry_after is not None:
+            raise HTTPException(
+                status_code=429,
+                detail="Tahmin isteği sınırı aşıldı. Daha sonra tekrar deneyin.",
+                headers={
+                    "Retry-After": str(max(1, math.ceil(retry_after))),
+                },
+            )
+
+    @app.get("/health/live")
+    def live() -> dict[str, str]:
+        """HTTP uygulamasının yanıt verdiğini bildir."""
+        return {"status": "alive"}
+
+    @app.get("/health/ready")
+    def ready() -> dict[str, str]:
+        """Temel kaynakların başlatılmış olduğunu bildir.
+
+        OOD isteğe bağlıdır. Yapılandırıldığında başlangıçta doğrulanır.
+        Bu endpoint her çağrıda veritabanı bağlantısını sınamaz.
+        """
+        if (
+            app.state.predictor is None
+            or app.state.trace_store is None
+            or app.state.prediction_limiter is None
+        ):
+            raise HTTPException(
+                status_code=503,
+                detail="Servis hazır değil.",
+            )
+
+        return {
+            "status": "ready",
+            "artifact_id": app.state.artifact_id,
+        }
+
+    @app.get("/model/info", response_model=ModelInfoResponse)
+    def model_info() -> ModelInfoResponse:
+        """Yüklenen modelin temel bilgilerini göster."""
+        predictor = app.state.predictor
+
+        if predictor is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Model hazır değil.",
+            )
+
+        return ModelInfoResponse(
+            artifact_id=app.state.artifact_id,
+            **predictor.describe(),
+        )
+
+    @app.post(
+        "/predict",
+        response_model=PredictionResponse,
+        dependencies=[Depends(enforce_prediction_limit)],
+    )
+    def predict(payload: PredictionRequest) -> PredictionResponse:
+        """Tahmini ve varsa OOD uyarısını üret; tahmini kalıcı kaydet."""
+        predictor = app.state.predictor
+        store = app.state.trace_store
+        ood_bundle = app.state.ood_bundle
+
+        if predictor is None or store is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Servis hazır değil.",
+            )
+
+        feature_names = ["feature_1", "feature_2"]
+
+        numerical = np.array(
+            [
+                [record.feature_1, record.feature_2]
+                for record in payload.records
+            ],
+            dtype=np.float64,
+        )
+        categorical = np.array(
+            [[record.category_id] for record in payload.records],
+            dtype=np.int64,
+        )
+
+        # Yanlış sütun sırası bir sunucu yapılandırma problemidir.
+        if (
+            ood_bundle is not None
+            and ood_bundle.feature_names != tuple(feature_names)
+        ):
+            raise HTTPException(
+                status_code=503,
+                detail="OOD özellik yapılandırması uyumsuz.",
+            )
+
+        ood_result = None
+
+        try:
+            if ood_bundle is not None:
+                # Detector ham sayısal özelliklerden öğrenildi.
+                scores = ood_bundle.detector.score_samples(numerical)
+                flags = ood_bundle.policy.flag(scores)
+
+                ood_result = OODResponse(
+                    threshold=ood_bundle.policy.threshold,
+                    scores=scores.tolist(),
+                    flagged=flags.tolist(),
+                    bundle_sha256=ood_bundle.bundle_sha256,
+                )
+
+            # Uyarı modunda işaretlenen girdiler için de tahmin üretilir.
+            probabilities = predictor.predict_proba(
+                numerical,
+                categorical,
+                feature_names=feature_names,
+            )
+        except (ValueError, TypeError) as error:
+            raise HTTPException(
+                status_code=422,
+                detail="Girdiler model tarafından işlenemedi.",
+            ) from error
+
+        response = PredictionResponse(
+            request_id=str(uuid4()),
+            artifact_id=app.state.artifact_id,
+            probabilities=probabilities.tolist(),
+            calibrated=False,
+            ood=ood_result,
+        )
+
+        try:
+            # Tahmin ve OOD sonucu aynı transaction içinde kaydedilir.
+            # OOD kapalıysa yalnızca tahmin kaydı yazılır.
+            store.save(
+                request_id=response.request_id,
+                artifact_id=response.artifact_id,
+                probabilities=response.probabilities,
+                calibrated=response.calibrated,
+                ood=(
+                    None if response.ood is None else response.ood.model_dump()
+                ),
+            )
+        except SQLAlchemyError as error:
+            raise HTTPException(
+                status_code=503,
+                detail="Tahmin kaydedilemedi. İstek tamamlanamadı.",
+            ) from error
+
+        return response
+
+    @app.get(
+        "/predictions/{request_id}",
+        response_model=PredictionTraceResponse,
+        dependencies=[Depends(require_trace_read_access)],
+    )
+    def get_prediction_trace(request_id: UUID) -> PredictionTraceResponse:
+        """Yetkili istemciye saklanan tahmin kaydını döndür."""
+        store = app.state.trace_store
+
+        if store is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Servis hazır değil.",
+            )
+
+        try:
+            trace = store.get(str(request_id))
+        except SQLAlchemyError as error:
+            raise HTTPException(
+                status_code=503,
+                detail="Tahmin kaydı şu anda okunamıyor.",
+            ) from error
+
+        if trace is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Tahmin kaydı bulunamadı.",
+            )
+
+        return PredictionTraceResponse(**trace)
+
+    return app
