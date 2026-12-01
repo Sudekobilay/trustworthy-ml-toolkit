@@ -284,6 +284,7 @@ def create_app() -> FastAPI:
                 probabilities=response.probabilities,
                 calibrated=response.calibrated,
                 model_sha256=app.state.model_sha256,
+                trust=response.trust.model_dump(),
                 ood=(
                     None if response.ood is None else response.ood.model_dump()
                 ),

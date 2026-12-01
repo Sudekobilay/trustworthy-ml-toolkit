@@ -63,6 +63,25 @@ class PredictionOODEvaluation(Base):
     # OOD paketinin değişmez kimliği. Sonradan eklendi; eski satırlarda NULL.
     bundle_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
+class PredictionTrustEvaluation(Base):
+    """Bir tahmin isteğinin güven (trust) kararı ve o anki eşikleri.
+
+    prediction_traces ile request_id üzerinden bire bir bağlıdır.
+    Eşikler saklanır; politika sonradan değişse de karar açıklanabilir.
+    """
+
+    __tablename__ = "prediction_trust_evaluations"
+
+    request_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("prediction_traces.request_id"),
+        primary_key=True,
+    )
+    policy: Mapped[str] = mapped_column(String(64), nullable=False)
+    abstain_margin: Mapped[float] = mapped_column(Float, nullable=False)
+    reliable_margin: Mapped[float] = mapped_column(Float, nullable=False)
+    statuses: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+
 
 _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 
@@ -112,6 +131,41 @@ def _validate_ood(
         "scores": [float(v) for v in scores],
         "flagged": flagged,
         "bundle_sha256": bundle_sha256,
+    }
+
+
+_TRUST_STATUSES = {"reliable", "uncertain", "abstain", "human_review"}
+
+def _validate_trust(
+    trust: Mapping[str, object], expected_count: int
+) -> dict[str, object]:
+    """Trust kararını kayıttan önce doğrula ve sade bir kopyasını döndür."""
+    required = {"policy", "abstain_margin", "reliable_margin", "statuses"}
+    if set(trust) != required:
+        raise ValueError(f"Trust alanları tam olarak {sorted(required)} olmalıdır.")
+
+    policy = trust["policy"]
+    if not isinstance(policy, str) or not policy or len(policy) > 64:
+        raise ValueError("Trust policy 1–64 karakter olmalıdır.")
+
+    margins = []
+    for name in ("abstain_margin", "reliable_margin"):
+        value = trust[name]
+        if type(value) not in (int, float) or not 0 <= value <= 0.5:
+            raise ValueError(f"{name} 0 ile 0.5 arasında olmalıdır.")
+        margins.append(float(value))
+
+    statuses = list(trust["statuses"])
+    if len(statuses) != expected_count:
+        raise ValueError("Trust durum sayısı olasılık sayısıyla eşleşmeli.")
+    if any(status not in _TRUST_STATUSES for status in statuses):
+        raise ValueError(f"Trust durumları {sorted(_TRUST_STATUSES)} olmalıdır.")
+
+    return {
+        "policy": policy,
+        "abstain_margin": margins[0],
+        "reliable_margin": margins[1],
+        "statuses": statuses,
     }
 
 
@@ -179,6 +233,7 @@ class PredictionTraceStore:
         calibrated: bool = False,
         ood: Mapping[str, object] | None = None,
         model_sha256: str | None = None,
+        trust: Mapping[str, object] | None = None,
     ) -> None:
         """Yeni kayıt ekle; aynı kimlikle mevcut kaydı değiştirme.
 
@@ -218,6 +273,9 @@ class PredictionTraceStore:
             raise ValueError("model_sha256 64 karakterlik küçük harf hex olmalıdır.")
 
         ood_values = None if ood is None else _validate_ood(ood, len(values))
+        trust_values = (
+            None if trust is None else _validate_trust(trust, len(values))
+        )
 
         with self._sessions.begin() as session:
             session.add(
@@ -236,6 +294,13 @@ class PredictionTraceStore:
                 session.flush()
                 session.add(
                     PredictionOODEvaluation(request_id=canonical_id, **ood_values)
+                )
+
+            if trust_values is not None:
+                # Trust satırı da tahmin satırına bağlı; aynı transaction.
+                session.flush()
+                session.add(
+                    PredictionTrustEvaluation(request_id=canonical_id, **trust_values)
                 )
 
     def get(self, request_id: str) -> dict[str, object] | None:
