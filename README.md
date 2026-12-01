@@ -9,6 +9,35 @@ but on predictions that can be traced, explained, questioned and safely refused.
 Under active development. The Python library and the FastAPI backend are
 working and tested (308 tests). The Flutter UI has not been started.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    data[("Parquet data")] --> train["Training<br/>logistic / MLP"]
+    train --> run["Model artifacts<br/>+ integrity manifest"]
+    data --> ood["OOD bundle"]
+    data --> bg["Explanation background"]
+    run --> reg["Model registry<br/>append-only"]
+    reg -. "active model check" .-> api
+    run --> api["FastAPI service"]
+    ood --> api
+    bg --> api
+    api --> traces[("Prediction traces<br/>SQLite")]
+    traces --> drift["Drift report<br/>read-only"]
+```
+
+**A single `/predict` request**
+
+```mermaid
+flowchart TD
+    req["POST /predict"] --> auth["API key + rate limit"]
+    auth --> val["Input validation"]
+    val --> model["Model probability"]
+    model --> oodc["OOD score and flag"]
+    oodc --> trust["Trust decision<br/>reliable / uncertain / abstain / human_review"]
+    trust --> save["Save trace, OOD result and trust<br/>in one transaction"]
+    save --> resp["Response"]
+```
 ## Implemented
 
 **Data and training**
