@@ -329,6 +329,18 @@ class PredictionTraceStore:
                 }
             )
 
+            trust_row = session.get(PredictionTrustEvaluation, canonical_id)
+            trust = (
+                None
+                if trust_row is None
+                else {
+                    "policy": trust_row.policy,
+                    "abstain_margin": trust_row.abstain_margin,
+                    "reliable_margin": trust_row.reliable_margin,
+                    "statuses": list(trust_row.statuses),
+                }
+            )
+
             return {
                 "request_id": trace.request_id,
                 "artifact_id": trace.artifact_id,
@@ -336,6 +348,8 @@ class PredictionTraceStore:
                 "probabilities": list(trace.probabilities),
                 "calibrated": trace.calibrated,
                 "ood": ood,
+                "model_sha256": trace.model_sha256,
+                "trust": trust,
             }
 
     def close(self) -> None:

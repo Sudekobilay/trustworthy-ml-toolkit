@@ -39,7 +39,11 @@ def test_trace_survives_store_reopening(tmp_path: Path) -> None:
             "probabilities",
             "calibrated",
             "ood",
+            "model_sha256",
+            "trust",
         }
+        assert trace["model_sha256"] is None
+        assert trace["trust"] is None
         # OOD verilmeden kaydedilen tahminde ood alanı None olmalı.
         assert trace["ood"] is None
     finally:

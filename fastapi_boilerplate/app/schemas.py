@@ -96,6 +96,9 @@ class PredictionTraceResponse(BaseModel):
     calibrated: bool
     # OOD verisi olmayan eski kayıtlarda ve OOD kapalıyken None döner.
     ood: OODResponse | None = None
+    # Eski kayitlarda None doner.
+    model_sha256: str | None = None
+    trust: TrustResponse | None = None
 
 
 
