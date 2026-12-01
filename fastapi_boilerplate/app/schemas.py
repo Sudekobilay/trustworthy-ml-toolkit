@@ -49,7 +49,7 @@ class TrustResponse(BaseModel):
     """Kayıt başına güven durumu: reliable, uncertain, abstain, human_review.
 
     Pay = |olasılık - 0.5|. OOD işaretli kayıt her zaman human_review olur.
-    Bu durum yanıtta döner; veritabanına henüz kaydedilmez.
+    Yanıtta döner ve eşiklerle birlikte veritabanına kaydedilir.
     """
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
