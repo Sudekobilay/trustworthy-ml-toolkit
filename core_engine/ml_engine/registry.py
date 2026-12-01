@@ -1,0 +1,127 @@
+"""Yalnizca ekleme yapilan (append-only) model kayit defteri.
+
+Her satir bir JSON olaydir: registered, promoted, retired. Eski satirlar
+asla degistirilmez; guncel durum olaylar bastan okunarak hesaplanir.
+Model kimligi, dogrulanan integrity_manifest.json dosyasinin SHA-256 ozetidir.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+
+from core_engine.security.integrity import sha256_file
+
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+_EVENTS = {"registered", "promoted", "retired"}
+
+
+class RegistryError(ValueError):
+    """Kayit defteri kurallarina aykiri islem veya bozuk kayit."""
+
+
+def manifest_sha256(run_dir: Path) -> str:
+    """Model klasorundeki manifestin SHA-256 ozeti (model kimligi)."""
+    manifest = Path(run_dir) / "integrity_manifest.json"
+    if not manifest.is_file():
+        raise RegistryError("integrity_manifest.json bulunamadi.")
+    return sha256_file(manifest)
+
+
+class ModelRegistry:
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+
+    def events(self) -> list[dict[str, object]]:
+        if not self.path.exists():
+            return []
+        events: list[dict[str, object]] = []
+        with self.path.open(encoding="utf-8") as handle:
+            for number, line in enumerate(handle, start=1):
+                if not line.strip():
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError as error:
+                    raise RegistryError(f"Bozuk kayit satiri: {number}") from error
+                if (
+                    not isinstance(event, dict)
+                    or event.get("event") not in _EVENTS
+                    or not _SHA.match(str(event.get("model_sha256", "")))
+                ):
+                    raise RegistryError(f"Gecersiz kayit satiri: {number}")
+                events.append(event)
+        return events
+
+    def models(self) -> dict[str, dict[str, object]]:
+        """sha -> {run_id, status}; status: registered, active, inactive, retired."""
+        models: dict[str, dict[str, object]] = {}
+        active: str | None = None
+        for event in self.events():
+            sha = str(event["model_sha256"])
+            if event["event"] == "registered":
+                models[sha] = {"run_id": event.get("run_id"), "status": "registered"}
+            elif event["event"] == "promoted":
+                if active is not None:
+                    models[active]["status"] = "inactive"
+                models[sha]["status"] = "active"
+                active = sha
+            else:
+                models[sha]["status"] = "retired"
+                if active == sha:
+                    active = None
+        return models
+
+    def active(self) -> str | None:
+        for sha, info in self.models().items():
+            if info["status"] == "active":
+                return sha
+        return None
+
+    def register(self, run_dir: Path, note: str = "") -> str:
+        sha = manifest_sha256(run_dir)
+        if sha in self.models():
+            raise RegistryError("Bu model zaten kayitli.")
+        self._append(
+            {
+                "event": "registered",
+                "model_sha256": sha,
+                "run_id": Path(run_dir).name,
+                "run_dir": str(Path(run_dir).resolve()),
+                "note": note,
+            }
+        )
+        return sha
+
+    def promote(self, model_sha256: str, note: str = "") -> None:
+        status = self._status(model_sha256)
+        if status == "retired":
+            raise RegistryError("Emekli model yayina alinamaz.")
+        if status == "active":
+            raise RegistryError("Model zaten aktif.")
+        self._append({"event": "promoted", "model_sha256": model_sha256, "note": note})
+
+    def retire(self, model_sha256: str, note: str = "") -> None:
+        if self._status(model_sha256) == "retired":
+            raise RegistryError("Model zaten emekli.")
+        self._append({"event": "retired", "model_sha256": model_sha256, "note": note})
+
+    def _status(self, model_sha256: str) -> str:
+        if not _SHA.match(model_sha256):
+            raise RegistryError("Gecersiz SHA-256.")
+        info = self.models().get(model_sha256)
+        if info is None:
+            raise RegistryError("Model kayitli degil.")
+        return str(info["status"])
+
+    def _append(self, event: dict[str, object]) -> None:
+        event["at_utc"] = datetime.now(UTC).isoformat()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write(line)
+            handle.flush()
+            os.fsync(handle.fileno())
