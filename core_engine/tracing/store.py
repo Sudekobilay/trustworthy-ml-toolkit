@@ -37,6 +37,8 @@ class PredictionTrace(Base):
     created_at_utc: Mapped[str] = mapped_column(String(40), nullable=False)
     probabilities: Mapped[list[float]] = mapped_column(JSON, nullable=False)
     calibrated: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # Model manifestinin SHA-256 özeti. Sonradan eklendi; eski satırlarda NULL.
+    model_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class PredictionOODEvaluation(Base):
@@ -147,6 +149,19 @@ class PredictionTraceStore:
             )
         }
 
+        trace_columns = {
+            column["name"]
+            for column in inspect(self._engine).get_columns("prediction_traces")
+        }
+        if "model_sha256" not in trace_columns:
+            with self._engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "ALTER TABLE prediction_traces "
+                        "ADD COLUMN model_sha256 VARCHAR(64)"
+                    )
+                )
+
         if "bundle_sha256" not in columns:
             with self._engine.begin() as connection:
                 connection.execute(
@@ -163,6 +178,7 @@ class PredictionTraceStore:
         probabilities: Sequence[float],
         calibrated: bool = False,
         ood: Mapping[str, object] | None = None,
+        model_sha256: str | None = None,
     ) -> None:
         """Yeni kayıt ekle; aynı kimlikle mevcut kaydı değiştirme.
 
@@ -195,6 +211,12 @@ class PredictionTraceStore:
         ):
             raise ValueError("Olasılıklar sonlu ve 0–1 arasında olmalıdır.")
 
+        if model_sha256 is not None and (
+            not isinstance(model_sha256, str)
+            or not _SHA256_PATTERN.fullmatch(model_sha256)
+        ):
+            raise ValueError("model_sha256 64 karakterlik küçük harf hex olmalıdır.")
+
         ood_values = None if ood is None else _validate_ood(ood, len(values))
 
         with self._sessions.begin() as session:
@@ -205,6 +227,7 @@ class PredictionTraceStore:
                     created_at_utc=datetime.now(timezone.utc).isoformat(),
                     probabilities=[float(value) for value in values],
                     calibrated=calibrated,
+                    model_sha256=model_sha256,
                 )
             )
 

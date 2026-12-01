@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -50,6 +51,15 @@ def create_app() -> FastAPI:
 
         predictor = TabularPredictor(settings.run_directory)
 
+        # Model kimliği: doğrulanan manifestin SHA-256 özeti (OOD ile aynı yöntem).
+        # Manifest yoksa (yalnızca sahte modelli testler) None kalır.
+        manifest_path = settings.run_directory / "integrity_manifest.json"
+        model_sha256 = (
+            hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+            if manifest_path.is_file()
+            else None
+        )
+
         # OOD klasörü yapılandırılmışsa model bağlantısı doğrulanır.
         # Kontrol başarısızsa servis istek kabul etmeye başlamaz.
         ood_bundle = (
@@ -83,6 +93,7 @@ def create_app() -> FastAPI:
         app.state.explain_background = background
         app.state.trace_store = store
         app.state.artifact_id = settings.run_directory.name
+        app.state.model_sha256 = model_sha256
         app.state.prediction_limiter = limiter
 
         try:
@@ -272,6 +283,7 @@ def create_app() -> FastAPI:
                 artifact_id=response.artifact_id,
                 probabilities=response.probabilities,
                 calibrated=response.calibrated,
+                model_sha256=app.state.model_sha256,
                 ood=(
                     None if response.ood is None else response.ood.model_dump()
                 ),
