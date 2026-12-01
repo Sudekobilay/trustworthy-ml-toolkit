@@ -20,6 +20,9 @@ dependencies = [
 ml = [
     "torch"
 ]
+trees = [
+    "scikit-learn"
+]
 dev = [
     "pytest",
     "ruff"
