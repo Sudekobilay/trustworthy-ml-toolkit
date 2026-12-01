@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
@@ -16,6 +17,7 @@ from core_engine.ml_engine.abstention import AbstentionPolicy
 from core_engine.ml_engine.explain import explain_tabular
 from core_engine.ml_engine.explain_bundle import load_bound_background
 from core_engine.ml_engine.prediction import TabularPredictor
+from core_engine.ml_engine.registry import ModelRegistry
 from core_engine.security.ood_bundle import load_bound_ood
 from core_engine.security.rate_limit import SlidingWindowLimiter
 from core_engine.tracing.store import PredictionTraceStore
@@ -86,6 +88,13 @@ def create_app() -> FastAPI:
             limit=settings.prediction_limit,
             window_seconds=settings.prediction_window_seconds,
         )
+        # Registry tanimliysa yalnizca aktif model ile acilir.
+        registry_path = os.environ.get("ML_REGISTRY_PATH", "").strip()
+        if registry_path:
+            active_sha = ModelRegistry(registry_path).active()
+            if model_sha256 is None or active_sha != model_sha256:
+                raise RuntimeError("Model registry de aktif degil; sunucu acilmadi.")
+
         store = PredictionTraceStore(settings.trace_database)
 
         app.state.predictor = predictor
