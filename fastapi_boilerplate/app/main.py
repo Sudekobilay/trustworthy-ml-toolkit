@@ -17,6 +17,10 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from core_engine.ml_engine.abstention import AbstentionPolicy
+from core_engine.ml_engine.calibration import (
+    brier_score,
+    expected_calibration_error,
+)
 from core_engine.ml_engine.calibration_bundle import (
     calibrate_probabilities,
     load_bound_calibration,
@@ -31,8 +35,13 @@ from core_engine.ml_engine.registry import ModelRegistry, RegistryError
 from core_engine.ml_engine.what_if import what_if
 from core_engine.security.ood_bundle import load_bound_ood
 from core_engine.security.rate_limit import SlidingWindowLimiter
-from core_engine.tracing.store import PredictionTraceStore
+from core_engine.tracing.store import (
+    FeedbackConflictError,
+    FeedbackTargetNotFoundError,
+    PredictionTraceStore,
+)
 from fastapi_boilerplate.app.access import (
+    require_feedback_access,
     require_prediction_access,
     require_trace_read_access,
 )
@@ -46,6 +55,8 @@ from fastapi_boilerplate.app.logging_setup import (
 from fastapi_boilerplate.app.schemas import (
     ExplanationRequest,
     ExplanationResponse,
+    FeedbackRequest,
+    FeedbackResponse,
     ModelInfoResponse,
     OODResponse,
     PredictionRequest,
@@ -60,6 +71,10 @@ from fastapi_boilerplate.app.schemas import (
 from fastapi_boilerplate.app.settings import AppSettings
 
 DRIFT_MIN_RECORDS = 100
+PERFORMANCE_MIN_RECORDS = 100
+# Saklanabilecek girdi alanları (allowlist); başka alan asla yazılmaz.
+NUMERICAL_INPUT_FIELDS = ("feature_1", "feature_2")
+CATEGORICAL_INPUT_FIELDS = ("category_id",)
 
 
 def _log_fields(
@@ -173,6 +188,8 @@ def create_app() -> FastAPI:
         app.state.artifact_id = settings.run_directory.name
         app.state.model_sha256 = model_sha256
         app.state.prediction_limiter = limiter
+        app.state.store_inputs = settings.store_inputs
+        app.state.input_retention_days = settings.input_retention_days
 
         try:
             yield
@@ -203,6 +220,8 @@ def create_app() -> FastAPI:
     app.state.registry_path = None
     app.state.trace_store = None
     app.state.prediction_limiter = None
+    app.state.store_inputs = False
+    app.state.input_retention_days = None
 
     def enforce_prediction_limit(
         access: None = Depends(require_prediction_access),
@@ -389,6 +408,7 @@ def create_app() -> FastAPI:
                 detail="Girdiler model tarafından işlenemedi.",
             ) from error
 
+        # Aynı nesne hem olasılık hem kayıttaki kalibrasyon kimliği için kullanılır.
         calibration = app.state.calibration
         if calibration is not None:
             probabilities = calibrate_probabilities(calibration.scaler, probabilities)
@@ -428,6 +448,26 @@ def create_app() -> FastAPI:
                 trust=response.trust.model_dump(),
                 ood=(
                     None if response.ood is None else response.ood.model_dump()
+                ),
+                calibration_sha256=(
+                    None if calibration is None else calibration.bundle_sha256
+                ),
+                inputs=(
+                    [
+                        {
+                            "numerical": {
+                                name: getattr(record, name)
+                                for name in NUMERICAL_INPUT_FIELDS
+                            },
+                            "categorical": {
+                                name: getattr(record, name)
+                                for name in CATEGORICAL_INPUT_FIELDS
+                            },
+                        }
+                        for record in payload.records
+                    ]
+                    if app.state.store_inputs
+                    else None
                 ),
             )
         except SQLAlchemyError as error:
@@ -709,6 +749,7 @@ def create_app() -> FastAPI:
             "probability_psi": None,
             "probability_level": None,
             "ood": None,
+            "features": None,
         }
         if probabilities:
             prob_ref = reference["probability"]
@@ -727,6 +768,127 @@ def create_app() -> FastAPI:
                 "reference_flag_rate": ood_ref["flag_rate"],
                 "current_flag_rate": sum(flags) / len(flags),
             }
+        feature_refs = reference.get("features")
+        if isinstance(feature_refs, dict) and feature_refs and current["features"]:
+            features: dict[str, object] = {}
+            for name, feature_ref in feature_refs.items():
+                values = current["features"].get(name)
+                if not values:
+                    continue
+                value = psi_from_bins(
+                    feature_ref["edges"], feature_ref["shares"], values
+                )
+                features[name] = {
+                    "records": len(values),
+                    "psi": value,
+                    "level": psi_level(value),
+                }
+            result["features"] = features or None
+        return result
+
+    @app.post(
+        "/feedback",
+        status_code=201,
+        response_model=FeedbackResponse,
+        dependencies=[Depends(require_feedback_access)],
+    )
+    def add_feedback(payload: FeedbackRequest) -> FeedbackResponse:
+        """Bir tahmin kaydına gerçek etiket ekle; ilk etiket değiştirilmez."""
+        store = app.state.trace_store
+        if store is None:
+            raise HTTPException(status_code=503, detail="Servis hazır değil.")
+        try:
+            stored = store.add_feedback(
+                str(payload.request_id),
+                payload.record_index,
+                payload.label,
+                payload.source,
+            )
+        except FeedbackTargetNotFoundError as error:
+            raise HTTPException(
+                status_code=404, detail="Tahmin kaydı bulunamadı."
+            ) from error
+        except FeedbackConflictError as error:
+            raise HTTPException(
+                status_code=409, detail="Bu kayıt için etiket zaten var."
+            ) from error
+        except SQLAlchemyError as error:
+            logger.warning(
+                "handled_error",
+                extra={
+                    "request_id": current_request_id.get(),
+                    "error_type": type(error).__name__,
+                },
+            )
+            raise HTTPException(
+                status_code=503, detail="Geri bildirim kaydedilemedi."
+            ) from error
+        return FeedbackResponse(**stored)
+
+    @app.get(
+        "/monitoring/performance",
+        dependencies=[Depends(require_trace_read_access)],
+    )
+    def performance_status(
+        last: int = Query(500, ge=1, le=10000),
+    ) -> dict[str, object]:
+        """Etiketli son kayıtlarla gerçek performans (yalnızca etiketliler).
+
+        Yalnızca sunulan model ve aynı kalibrasyon paketine ait kayıtlar
+        kullanılır. Etiketsiz kayıtlar ölçüme girmez. Hiçbir kayıt yazılmaz.
+        """
+        store = app.state.trace_store
+        if store is None:
+            raise HTTPException(status_code=503, detail="Servis hazır değil.")
+        calibration = app.state.calibration
+        calibration_sha256 = None if calibration is None else calibration.bundle_sha256
+        try:
+            current = store.labeled_values(
+                last, app.state.model_sha256, calibration_sha256
+            )
+        except SQLAlchemyError as error:
+            logger.warning(
+                "handled_error",
+                extra={
+                    "request_id": current_request_id.get(),
+                    "error_type": type(error).__name__,
+                },
+            )
+            raise HTTPException(
+                status_code=503, detail="Tahmin kayıtları şu anda okunamıyor."
+            ) from error
+
+        probabilities = np.asarray(current["probabilities"], dtype=np.float64)
+        labels = np.asarray(current["labels"], dtype=np.float64)
+        n_labeled = int(labels.size)
+        total = int(current["records"])
+        reliable = n_labeled >= PERFORMANCE_MIN_RECORDS
+        result: dict[str, object] = {
+            "model_sha256": app.state.model_sha256,
+            "calibrated": calibration is not None,
+            "calibration_sha256": calibration_sha256,
+            "records": total,
+            "n_labeled": n_labeled,
+            "label_coverage": n_labeled / total if total else None,
+            "min_records": PERFORMANCE_MIN_RECORDS,
+            "reliable": reliable,
+            "threshold": 0.5,
+            "accuracy": None,
+            "brier": None,
+            "ece": None,
+            "errors": None,
+            "input_storage": {
+                "enabled": app.state.store_inputs,
+                "retention_days": app.state.input_retention_days,
+            },
+        }
+        if reliable:
+            predicted = (probabilities >= 0.5).astype(np.float64)
+            errors = int(np.sum(predicted != labels))
+            result["accuracy"] = 1.0 - errors / n_labeled
+            result["errors"] = errors
+            result["brier"] = brier_score(probabilities, labels)
+            result["ece"] = expected_calibration_error(probabilities, labels)
         return result
 
     @app.get(
@@ -773,7 +935,7 @@ def create_app() -> FastAPI:
             )
 
         try:
-            trace = store.get(str(request_id))
+            trace = store.get(str(request_id), extended=True)
         except SQLAlchemyError as error:
             logger.warning(
                 "handled_error",

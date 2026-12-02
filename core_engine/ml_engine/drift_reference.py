@@ -7,7 +7,7 @@ Baska bir modelle yuklenirse reddedilir. Var olan dosyanin uzerine yazilmaz.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -29,8 +29,13 @@ def build_reference(
     ood_flags: Sequence[bool] | None = None,
     ood_bundle_sha256: str | None = None,
     bins: int = 10,
+    feature_values: Mapping[str, Sequence[float]] | None = None,
 ) -> dict[str, object]:
-    """Referans ozetini olustur (dosyaya yazmaz)."""
+    """Referans ozetini olustur (dosyaya yazmaz).
+
+    feature_values verilirse sayisal ozellik basina dilimler de eklenir
+    ("features"). Eski referanslarda bu alan yoktur; API bolumu atlar.
+    """
     edges, shares = reference_bins(probabilities, bins)
     payload: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
@@ -51,6 +56,18 @@ def build_reference(
             "shares": score_shares,
             "flag_rate": float(np.mean(np.asarray(ood_flags, dtype=bool))),
         }
+    if feature_values is not None:
+        features: dict[str, object] = {}
+        for name, values in feature_values.items():
+            if not isinstance(name, str) or not name:
+                raise ValueError("Ozellik adi bos olmayan metin olmali.")
+            feature_edges, feature_shares = reference_bins(values, bins)
+            features[name] = {
+                "count": len(values),
+                "edges": feature_edges,
+                "shares": feature_shares,
+            }
+        payload["features"] = features
     return payload
 
 

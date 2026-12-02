@@ -46,6 +46,9 @@ def isolated_ood_configuration(
     monkeypatch.delenv("ML_REGISTRY_PATH", raising=False)
     monkeypatch.delenv("ML_DRIFT_REFERENCE_DIR", raising=False)
     monkeypatch.delenv("ML_LOG_LEVEL", raising=False)
+    monkeypatch.delenv("ML_FEEDBACK_KEY", raising=False)
+    monkeypatch.delenv("ML_STORE_INPUTS", raising=False)
+    monkeypatch.delenv("ML_INPUT_RETENTION_DAYS", raising=False)
 
 
 @pytest.fixture

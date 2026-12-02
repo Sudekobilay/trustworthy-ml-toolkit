@@ -1,6 +1,7 @@
 """Sentetik model API'sinin istek ve yanıt sözleşmeleri."""
 
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -99,7 +100,33 @@ class PredictionTraceResponse(BaseModel):
     # Eski kayitlarda None doner.
     model_sha256: str | None = None
     trust: TrustResponse | None = None
+    # Kalibrasyon paketi kimliği; kalibrasyonsuz ve eski kayıtlarda None.
+    calibration_sha256: str | None = None
+    # ML_STORE_INPUTS açıkken saklanan model girdileri; yoksa None.
+    inputs: list[dict[str, dict[str, float | int]]] | None = None
 
+
+class FeedbackRequest(BaseModel):
+    """Bir tahmin kaydı için gerçek etiket."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    request_id: Annotated[UUID, Field(strict=False)]
+    record_index: Annotated[int, Field(ge=0)]
+    label: Annotated[int, Field(ge=0, le=1)]
+    source: Annotated[str, Field(min_length=1, max_length=64)] | None = None
+
+
+class FeedbackResponse(BaseModel):
+    """Saklanan geri bildirim kaydı."""
+
+    id: int
+    request_id: str
+    record_index: int
+    label: int
+    source: str | None = None
+    model_sha256: str | None = None
+    created_at_utc: str
 
 
 class ExplanationRequest(BaseModel):

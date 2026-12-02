@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID
 
@@ -13,15 +13,20 @@ from sqlalchemy import (
     JSON,
     URL,
     Boolean,
+    CheckConstraint,
     Float,
     ForeignKey,
+    Integer,
     String,
+    UniqueConstraint,
     create_engine,
+    delete,
     func,
     inspect,
     select,
     text,
 )
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
@@ -41,6 +46,10 @@ class PredictionTrace(Base):
     calibrated: Mapped[bool] = mapped_column(Boolean, nullable=False)
     # Model manifestinin SHA-256 özeti. Sonradan eklendi; eski satırlarda NULL.
     model_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Kullanılan kalibrasyon paketinin kimliği; kalibrasyonsuz ve eski satırlarda NULL.
+    calibration_sha256: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
 
 
 class PredictionOODEvaluation(Base):
@@ -83,6 +92,97 @@ class PredictionTrustEvaluation(Base):
     abstain_margin: Mapped[float] = mapped_column(Float, nullable=False)
     reliable_margin: Mapped[float] = mapped_column(Float, nullable=False)
     statuses: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+
+
+class PredictionFeedback(Base):
+    """Bir tahmin kaydının gerçek etiketi (geri bildirim).
+
+    Yalnızca eklenir; aynı (request_id, record_index) için ikinci etiket reddedilir.
+    model_sha256 yazma anında tahmin kaydından kopyalanır.
+    """
+
+    __tablename__ = "prediction_feedback"
+    __table_args__ = (
+        UniqueConstraint("request_id", "record_index", name="uq_feedback_record"),
+        CheckConstraint("label IN (0, 1)", name="ck_feedback_label"),
+        CheckConstraint("record_index >= 0", name="ck_feedback_index"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    request_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("prediction_traces.request_id"), nullable=False
+    )
+    record_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    label: Mapped[int] = mapped_column(Integer, nullable=False)
+    source: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    model_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at_utc: Mapped[str] = mapped_column(String(40), nullable=False)
+
+
+class PredictionInput(Base):
+    """Bir tahmin kaydının model girdileri (yalnızca modelin özellik alanları).
+
+    İsteğe bağlıdır (ML_STORE_INPUTS); tahminle aynı transaction içinde yazılır.
+    """
+
+    __tablename__ = "prediction_inputs"
+
+    request_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("prediction_traces.request_id"), primary_key=True
+    )
+    record_index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    numerical: Mapped[dict[str, float]] = mapped_column(JSON, nullable=False)
+    categorical: Mapped[dict[str, int]] = mapped_column(JSON, nullable=False)
+    created_at_utc: Mapped[str] = mapped_column(String(40), nullable=False)
+
+
+class FeedbackConflictError(Exception):
+    """Bu kayıt için daha önce etiket verilmiş; ilk etiket korunur."""
+
+
+class FeedbackTargetNotFoundError(LookupError):
+    """request_id veya record_index bir tahmin kaydına karşılık gelmiyor."""
+
+
+_FEEDBACK_SOURCE_MAX = 64
+
+
+def _validate_inputs(
+    inputs: Sequence[Mapping[str, Mapping[str, object]]], expected_count: int
+) -> list[dict[str, dict[str, object]]]:
+    """Girdi kayıtlarını doğrula; yalnızca numerical/categorical sözlükleri kabul et."""
+    records = list(inputs)
+    if len(records) != expected_count:
+        raise ValueError("Girdi kayıt sayısı olasılık sayısıyla eşleşmeli.")
+    cleaned = []
+    for record in records:
+        if set(record) != {"numerical", "categorical"}:
+            raise ValueError("Girdi kaydı yalnızca numerical ve categorical içermeli.")
+        numerical = dict(record["numerical"])
+        categorical = dict(record["categorical"])
+        for name, value in numerical.items():
+            if (
+                not isinstance(name, str)
+                or type(value) not in (int, float)
+                or not math.isfinite(value)
+            ):
+                raise ValueError("Sayısal girdiler sonlu sayı olmalıdır.")
+        for name, value in categorical.items():
+            if not isinstance(name, str) or type(value) is not int:
+                raise ValueError("Kategorik girdiler tam sayı olmalıdır.")
+        cleaned.append(
+            {
+                "numerical": {k: float(v) for k, v in numerical.items()},
+                "categorical": categorical,
+            }
+        )
+    return cleaned
+
+
+def _utc_text(moment: datetime) -> str:
+    if moment.tzinfo is None:
+        raise ValueError("Zaman bilgisi saat dilimi içermeli.")
+    return moment.astimezone(timezone.utc).isoformat()
 
 
 _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
@@ -218,6 +318,24 @@ class PredictionTraceStore:
                     )
                 )
 
+        if "calibration_sha256" not in trace_columns:
+            with self._engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "ALTER TABLE prediction_traces "
+                        "ADD COLUMN calibration_sha256 VARCHAR(64)"
+                    )
+                )
+
+        # Performans/drift sorguları için; var olan satırları değiştirmez.
+        with self._engine.begin() as connection:
+            connection.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_prediction_traces_model_created "
+                    "ON prediction_traces (model_sha256, created_at_utc)"
+                )
+            )
+
         if "bundle_sha256" not in columns:
             with self._engine.begin() as connection:
                 connection.execute(
@@ -236,6 +354,8 @@ class PredictionTraceStore:
         ood: Mapping[str, object] | None = None,
         model_sha256: str | None = None,
         trust: Mapping[str, object] | None = None,
+        calibration_sha256: str | None = None,
+        inputs: Sequence[Mapping[str, Mapping[str, object]]] | None = None,
     ) -> None:
         """Yeni kayıt ekle; aynı kimlikle mevcut kaydı değiştirme.
 
@@ -274,22 +394,50 @@ class PredictionTraceStore:
         ):
             raise ValueError("model_sha256 64 karakterlik küçük harf hex olmalıdır.")
 
+        if calibration_sha256 is not None and (
+            not isinstance(calibration_sha256, str)
+            or not _SHA256_PATTERN.fullmatch(calibration_sha256)
+        ):
+            raise ValueError(
+                "calibration_sha256 64 karakterlik küçük harf hex olmalıdır."
+            )
+        if calibration_sha256 is not None and not calibrated:
+            raise ValueError("Kalibrasyon kimliği yalnızca kalibre kayıtta olabilir.")
+
+        input_values = (
+            None if inputs is None else _validate_inputs(inputs, len(values))
+        )
         ood_values = None if ood is None else _validate_ood(ood, len(values))
         trust_values = (
             None if trust is None else _validate_trust(trust, len(values))
         )
 
+        created_at = datetime.now(timezone.utc).isoformat()
         with self._sessions.begin() as session:
             session.add(
                 PredictionTrace(
                     request_id=canonical_id,
                     artifact_id=artifact_id,
-                    created_at_utc=datetime.now(timezone.utc).isoformat(),
+                    created_at_utc=created_at,
                     probabilities=[float(value) for value in values],
                     calibrated=calibrated,
                     model_sha256=model_sha256,
+                    calibration_sha256=calibration_sha256,
                 )
             )
+
+            if input_values is not None:
+                # Girdiler de aynı transaction içinde: ya hepsi ya hiçbiri.
+                session.flush()
+                session.add_all(
+                    PredictionInput(
+                        request_id=canonical_id,
+                        record_index=index,
+                        created_at_utc=created_at,
+                        **record,
+                    )
+                    for index, record in enumerate(input_values)
+                )
 
             if ood_values is not None:
                 # Önce tahmin satırı yazılsın; OOD satırı ona bağlı.
@@ -305,8 +453,14 @@ class PredictionTraceStore:
                     PredictionTrustEvaluation(request_id=canonical_id, **trust_values)
                 )
 
-    def get(self, request_id: str) -> dict[str, object] | None:
-        """Kayıt yoksa None; varsa oturumdan bağımsız sonuç döndür."""
+    def get(
+        self, request_id: str, extended: bool = False
+    ) -> dict[str, object] | None:
+        """Kayıt yoksa None; varsa oturumdan bağımsız sonuç döndür.
+
+        extended=True ise calibration_sha256 ve (varsa) inputs da eklenir;
+        varsayılan dönüş biçimi geriye uyumlu kalır.
+        """
         canonical_id = str(UUID(request_id))
 
         with self._sessions() as session:
@@ -343,7 +497,7 @@ class PredictionTraceStore:
                 }
             )
 
-            return {
+            result: dict[str, object] = {
                 "request_id": trace.request_id,
                 "artifact_id": trace.artifact_id,
                 "created_at_utc": trace.created_at_utc,
@@ -353,6 +507,29 @@ class PredictionTraceStore:
                 "model_sha256": trace.model_sha256,
                 "trust": trust,
             }
+            if not extended:
+                return result
+
+            input_rows = session.scalars(
+                select(PredictionInput)
+                .where(PredictionInput.request_id == canonical_id)
+                .order_by(PredictionInput.record_index)
+            ).all()
+            inputs = (
+                [
+                    {
+                        "numerical": dict(row.numerical),
+                        "categorical": dict(row.categorical),
+                    }
+                    for row in input_rows
+                ]
+                if input_rows
+                else None
+            )
+
+            result["calibration_sha256"] = trace.calibration_sha256
+            result["inputs"] = inputs
+            return result
 
     def list_recent(
         self, limit: int = 20, offset: int = 0
@@ -390,43 +567,232 @@ class PredictionTraceStore:
             ]
         return int(total or 0), items
 
+    def _recent_traces(
+        self,
+        session,
+        last: int,
+        model_sha256: str | None,
+        calibrated: bool,
+        calibration_sha256: str | None | object = ...,
+    ) -> list[tuple[PredictionTrace, int]]:
+        """Son kayıtları (istek, kullanılacak kayıt sayısı) olarak döndür.
+
+        last istek değil tahmin KAYDI sayısını sınırlar. Sıra belirlidir:
+        created_at_utc, sonra request_id (yeniden eskiye).
+        """
+        conditions = [
+            PredictionTrace.model_sha256 == model_sha256,
+            PredictionTrace.calibrated == calibrated,
+        ]
+        if calibration_sha256 is not ...:
+            conditions.append(
+                PredictionTrace.calibration_sha256.is_(None)
+                if calibration_sha256 is None
+                else PredictionTrace.calibration_sha256 == calibration_sha256
+            )
+        # Her istek en az bir kayıt içerir; last istek yeterlidir.
+        traces = session.scalars(
+            select(PredictionTrace)
+            .where(*conditions)
+            .order_by(
+                PredictionTrace.created_at_utc.desc(),
+                PredictionTrace.request_id.desc(),
+            )
+            .limit(last)
+        ).all()
+        selected: list[tuple[PredictionTrace, int]] = []
+        remaining = last
+        for trace in traces:
+            if remaining <= 0:
+                break
+            take = min(remaining, len(trace.probabilities))
+            selected.append((trace, take))
+            remaining -= take
+        return selected
+
     def recent_values(
         self, last: int, model_sha256: str | None, calibrated: bool
     ) -> dict[str, object]:
-        """Drift için son isteklerin olasılık ve OOD değerleri (salt okunur).
+        """Drift için son tahmin kayıtlarının olasılık, OOD ve girdi değerleri.
 
         Yalnızca aynı modele ve aynı kalibrasyon durumuna ait kayıtlar alınır.
+        last tahmin kaydı (istek değil) sayısıdır. Salt okunur.
         """
         if not 1 <= last <= 10000:
             raise ValueError("last 1-10000 arasında olmalıdır.")
+        probabilities: list[float] = []
+        scores: list[float] = []
+        flags: list[bool] = []
+        features: dict[str, list[float]] = {}
+        input_records = 0
         with self._sessions() as session:
-            rows = session.execute(
-                select(PredictionTrace, PredictionOODEvaluation)
-                .outerjoin(
-                    PredictionOODEvaluation,
-                    PredictionOODEvaluation.request_id == PredictionTrace.request_id,
+            selected = self._recent_traces(session, last, model_sha256, calibrated)
+            ids = [trace.request_id for trace, _ in selected]
+            oods = {
+                row.request_id: row
+                for row in session.scalars(
+                    select(PredictionOODEvaluation).where(
+                        PredictionOODEvaluation.request_id.in_(ids)
+                    )
                 )
-                .where(
-                    PredictionTrace.model_sha256 == model_sha256,
-                    PredictionTrace.calibrated == calibrated,
+            } if ids else {}
+            inputs: dict[tuple[str, int], PredictionInput] = {
+                (row.request_id, row.record_index): row
+                for row in session.scalars(
+                    select(PredictionInput).where(PredictionInput.request_id.in_(ids))
                 )
-                .order_by(PredictionTrace.created_at_utc.desc())
-                .limit(last)
-            ).all()
-            probabilities: list[float] = []
-            scores: list[float] = []
-            flags: list[bool] = []
-            for trace, ood in rows:
-                probabilities.extend(float(p) for p in trace.probabilities)
+            } if ids else {}
+            for trace, take in selected:
+                probabilities.extend(float(p) for p in trace.probabilities[:take])
+                ood = oods.get(trace.request_id)
                 if ood is not None:
-                    scores.extend(float(s) for s in ood.scores)
-                    flags.extend(bool(f) for f in ood.flagged)
+                    scores.extend(float(v) for v in ood.scores[:take])
+                    flags.extend(bool(v) for v in ood.flagged[:take])
+                for index in range(take):
+                    row = inputs.get((trace.request_id, index))
+                    if row is None:
+                        continue
+                    input_records += 1
+                    for name, value in row.numerical.items():
+                        features.setdefault(name, []).append(float(value))
         return {
-            "requests": len(rows),
+            "requests": len(selected),
             "probabilities": probabilities,
             "ood_scores": scores,
             "ood_flags": flags,
+            "input_records": input_records,
+            "features": features,
         }
+
+    def add_feedback(
+        self,
+        request_id: str,
+        record_index: int,
+        label: int,
+        source: str | None = None,
+    ) -> dict[str, object]:
+        """Bir tahmin kaydına gerçek etiket ekle (yalnızca ekleme).
+
+        Bilinmeyen kayıt: FeedbackTargetNotFoundError. Tekrar: FeedbackConflictError.
+        model_sha256 tahmin kaydından kopyalanır.
+        """
+        canonical_id = str(UUID(request_id))
+        if type(record_index) is not int or record_index < 0:
+            raise ValueError("record_index negatif olmayan tam sayı olmalıdır.")
+        if type(label) is not int or label not in (0, 1):
+            raise ValueError("label 0 veya 1 olmalıdır.")
+        if source is not None and (
+            not isinstance(source, str) or len(source) > _FEEDBACK_SOURCE_MAX
+        ):
+            raise ValueError("source en fazla 64 karakter olmalıdır.")
+
+        try:
+            with self._sessions.begin() as session:
+                trace = session.get(PredictionTrace, canonical_id)
+                if trace is None or record_index >= len(trace.probabilities):
+                    raise FeedbackTargetNotFoundError(canonical_id)
+                existing = session.scalar(
+                    select(PredictionFeedback.id).where(
+                        PredictionFeedback.request_id == canonical_id,
+                        PredictionFeedback.record_index == record_index,
+                    )
+                )
+                if existing is not None:
+                    raise FeedbackConflictError(canonical_id)
+                row = PredictionFeedback(
+                    request_id=canonical_id,
+                    record_index=record_index,
+                    label=label,
+                    source=source,
+                    model_sha256=trace.model_sha256,
+                    created_at_utc=datetime.now(timezone.utc).isoformat(),
+                )
+                session.add(row)
+                session.flush()
+                result = {
+                    "id": row.id,
+                    "request_id": row.request_id,
+                    "record_index": row.record_index,
+                    "label": row.label,
+                    "source": row.source,
+                    "model_sha256": row.model_sha256,
+                    "created_at_utc": row.created_at_utc,
+                }
+        except IntegrityError as error:
+            # Eşzamanlı ikinci yazım UNIQUE kısıtına takılır.
+            raise FeedbackConflictError(canonical_id) from error
+        return result
+
+    def labeled_values(
+        self,
+        last: int,
+        model_sha256: str | None,
+        calibration_sha256: str | None,
+    ) -> dict[str, object]:
+        """Performans için son kayıtlardan yalnızca etiketli olanlar (salt okunur).
+
+        Kayıt seçimi sunulan model ve kalibrasyon kimliğiyle sınırlıdır.
+        Etiketsiz kayıtlar yalnızca toplam sayıya girer, ölçüme girmez.
+        """
+        if not 1 <= last <= 10000:
+            raise ValueError("last 1-10000 arasında olmalıdır.")
+        probabilities: list[float] = []
+        labels: list[int] = []
+        total = 0
+        with self._sessions() as session:
+            selected = self._recent_traces(
+                session,
+                last,
+                model_sha256,
+                calibration_sha256 is not None,
+                calibration_sha256,
+            )
+            ids = [trace.request_id for trace, _ in selected]
+            feedback = {
+                (row.request_id, row.record_index): row.label
+                for row in session.scalars(
+                    select(PredictionFeedback).where(
+                        PredictionFeedback.request_id.in_(ids),
+                        PredictionFeedback.model_sha256 == model_sha256,
+                    )
+                )
+            } if ids else {}
+            for trace, take in selected:
+                total += take
+                for index in range(take):
+                    label = feedback.get((trace.request_id, index))
+                    if label is not None:
+                        probabilities.append(float(trace.probabilities[index]))
+                        labels.append(int(label))
+        return {"records": total, "probabilities": probabilities, "labels": labels}
+
+    def purge_inputs_older_than(self, days: int, now: datetime) -> int:
+        """Yalnızca prediction_inputs satırlarından eskileri sil; sayıyı döndür.
+
+        Otomatik çağrılmaz. Tahmin, OOD, trust ve geri bildirim kayıtlarına dokunmaz.
+        """
+        if type(days) is not int or days <= 0:
+            raise ValueError("days pozitif tam sayı olmalıdır.")
+        cutoff = _utc_text(now - timedelta(days=days))
+        with self._sessions.begin() as session:
+            result = session.execute(
+                delete(PredictionInput).where(PredictionInput.created_at_utc < cutoff)
+            )
+            return int(result.rowcount or 0)
+
+    def count_inputs_older_than(self, days: int, now: datetime) -> tuple[int, int]:
+        """(toplam girdi satırı, silinecek eski satır) sayıları (salt okunur)."""
+        if type(days) is not int or days <= 0:
+            raise ValueError("days pozitif tam sayı olmalıdır.")
+        cutoff = _utc_text(now - timedelta(days=days))
+        with self._sessions() as session:
+            total = session.scalar(select(func.count()).select_from(PredictionInput))
+            old = session.scalar(
+                select(func.count())
+                .select_from(PredictionInput)
+                .where(PredictionInput.created_at_utc < cutoff)
+            )
+        return int(total or 0), int(old or 0)
 
     def close(self) -> None:
         """Veritabanı bağlantı havuzunu serbest bırak."""

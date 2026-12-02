@@ -20,6 +20,12 @@ prediction_key = APIKeyHeader(
     auto_error=False,
 )
 
+feedback_key = APIKeyHeader(
+    name="X-Feedback-Key",
+    scheme_name="FeedbackKey",
+    auto_error=False,
+)
+
 
 def _check_key(
     provided_key: str | None,
@@ -56,3 +62,9 @@ def require_prediction_access(
 ) -> None:
     """Tahmin oluşturma iznini doğrula."""
     _check_key(provided_key, "ML_PREDICT_KEY")
+
+def require_feedback_access(
+    provided_key: str | None = Security(feedback_key),
+) -> None:
+    """Geri bildirim (etiket) yazma iznini doğrula."""
+    _check_key(provided_key, "ML_FEEDBACK_KEY")

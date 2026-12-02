@@ -28,6 +28,8 @@ class AppSettings:
     drift_reference_directory: Path | None = None
     abstain_margin: float = 0.10
     reliable_margin: float = 0.30
+    store_inputs: bool = False
+    input_retention_days: int | None = None
 
     @classmethod
     def from_env(
@@ -91,7 +93,37 @@ class AppSettings:
                 "ML_PREDICT_KEY ve ML_TRACE_READ_KEY farklı olmalıdır."
             )
 
+        feedback_key = env.get("ML_FEEDBACK_KEY", "")
+        for other_name, other_key in (
+            ("ML_PREDICT_KEY", predict_key),
+            ("ML_TRACE_READ_KEY", read_key),
+        ):
+            if feedback_key and other_key and secrets.compare_digest(
+                feedback_key.encode("utf-8"),
+                other_key.encode("utf-8"),
+            ):
+                raise ValueError(f"ML_FEEDBACK_KEY ve {other_name} farklı olmalıdır.")
+
+        store_inputs_text = env.get("ML_STORE_INPUTS", "").strip().lower()
+        if store_inputs_text in ("", "false", "0"):
+            store_inputs = False
+        elif store_inputs_text in ("true", "1"):
+            store_inputs = True
+        else:
+            raise ValueError("ML_STORE_INPUTS true/false/1/0 olmalıdır.")
+
+        retention_text = env.get("ML_INPUT_RETENTION_DAYS", "").strip()
+        retention_days = None
+        if retention_text:
+            if not retention_text.isdigit() or int(retention_text) <= 0:
+                raise ValueError(
+                    "ML_INPUT_RETENTION_DAYS pozitif tam sayı olmalıdır."
+                )
+            retention_days = int(retention_text)
+
         return cls(
+            store_inputs=store_inputs,
+            input_retention_days=retention_days,
             run_directory=Path(run_directory).resolve(),
             trace_database=Path(trace_database).resolve(),
             prediction_limit=limit,
