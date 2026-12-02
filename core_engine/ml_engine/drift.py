@@ -31,18 +31,39 @@ def psi(
     floor: float = 1e-4,
 ) -> float:
     """Referansin yuzdelik dilimlerine gore PSI hesapla."""
+    edges, shares = reference_bins(reference, bins)
+    return psi_from_bins(edges, shares, current, floor)
+
+
+def reference_bins(
+    reference: Sequence[float], bins: int = 10
+) -> tuple[list[float], list[float]]:
+    """Referansin ic dilim sinirlari ve dilim paylari (dosyaya kaydedilebilir)."""
     if bins < 2:
         raise ValueError("bins en az 2 olmali.")
     ref = _as_array(reference, "reference")
-    cur = _as_array(current, "current")
     inner = np.unique(np.quantile(ref, np.linspace(0, 1, bins + 1)[1:-1]))
     # Dilimler (-inf, e1], (e1, e2], ..., (ek, inf): referansin ustundeki
     # degerler ayri dilime duser; sabit referansta da kayma gorulur.
-    size = inner.size + 1
-    ref_index = np.searchsorted(inner, ref, side="left")
+    index = np.searchsorted(inner, ref, side="left")
+    shares = np.bincount(index, minlength=inner.size + 1) / ref.size
+    return inner.tolist(), shares.tolist()
+
+
+def psi_from_bins(
+    edges: Sequence[float],
+    reference_shares: Sequence[float],
+    current: Sequence[float],
+    floor: float = 1e-4,
+) -> float:
+    """Kayitli referans dilimlerine gore PSI hesapla."""
+    inner = np.asarray(edges, dtype=np.float64)
+    ref_share = np.asarray(reference_shares, dtype=np.float64)
+    if ref_share.shape != (inner.size + 1,) or not np.all(np.isfinite(ref_share)):
+        raise ValueError("Referans dilimleri gecersiz.")
+    cur = _as_array(current, "current")
     cur_index = np.searchsorted(inner, cur, side="left")
-    ref_share = np.bincount(ref_index, minlength=size) / ref.size
-    cur_share = np.bincount(cur_index, minlength=size) / cur.size
+    cur_share = np.bincount(cur_index, minlength=inner.size + 1) / cur.size
     ref_share = np.clip(ref_share, floor, None)
     cur_share = np.clip(cur_share, floor, None)
     return float(np.sum((cur_share - ref_share) * np.log(cur_share / ref_share)))

@@ -390,6 +390,44 @@ class PredictionTraceStore:
             ]
         return int(total or 0), items
 
+    def recent_values(
+        self, last: int, model_sha256: str | None, calibrated: bool
+    ) -> dict[str, object]:
+        """Drift için son isteklerin olasılık ve OOD değerleri (salt okunur).
+
+        Yalnızca aynı modele ve aynı kalibrasyon durumuna ait kayıtlar alınır.
+        """
+        if not 1 <= last <= 10000:
+            raise ValueError("last 1-10000 arasında olmalıdır.")
+        with self._sessions() as session:
+            rows = session.execute(
+                select(PredictionTrace, PredictionOODEvaluation)
+                .outerjoin(
+                    PredictionOODEvaluation,
+                    PredictionOODEvaluation.request_id == PredictionTrace.request_id,
+                )
+                .where(
+                    PredictionTrace.model_sha256 == model_sha256,
+                    PredictionTrace.calibrated == calibrated,
+                )
+                .order_by(PredictionTrace.created_at_utc.desc())
+                .limit(last)
+            ).all()
+            probabilities: list[float] = []
+            scores: list[float] = []
+            flags: list[bool] = []
+            for trace, ood in rows:
+                probabilities.extend(float(p) for p in trace.probabilities)
+                if ood is not None:
+                    scores.extend(float(s) for s in ood.scores)
+                    flags.extend(bool(f) for f in ood.flagged)
+        return {
+            "requests": len(rows),
+            "probabilities": probabilities,
+            "ood_scores": scores,
+            "ood_flags": flags,
+        }
+
     def close(self) -> None:
         """Veritabanı bağlantı havuzunu serbest bırak."""
         self._engine.dispose()

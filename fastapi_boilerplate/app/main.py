@@ -18,6 +18,8 @@ from core_engine.ml_engine.calibration_bundle import (
     calibrate_probabilities,
     load_bound_calibration,
 )
+from core_engine.ml_engine.drift import psi_from_bins, psi_level
+from core_engine.ml_engine.drift_reference import load_reference
 from core_engine.ml_engine.evaluation_report import load_report
 from core_engine.ml_engine.explain import explain_tabular
 from core_engine.ml_engine.explain_bundle import load_bound_background
@@ -46,6 +48,8 @@ from fastapi_boilerplate.app.schemas import (
     WhatIfResponse,
 )
 from fastapi_boilerplate.app.settings import AppSettings
+
+DRIFT_MIN_RECORDS = 100
 
 
 def create_app() -> FastAPI:
@@ -106,6 +110,13 @@ def create_app() -> FastAPI:
             else None
         )
 
+        # Drift referansı isteğe bağlıdır; başka modele aitse servis başlamaz.
+        drift_reference = (
+            load_reference(settings.drift_reference_directory, settings.run_directory)
+            if settings.drift_reference_directory is not None
+            else None
+        )
+
         limiter = SlidingWindowLimiter(
             limit=settings.prediction_limit,
             window_seconds=settings.prediction_window_seconds,
@@ -128,6 +139,7 @@ def create_app() -> FastAPI:
         app.state.explain_background = background
         app.state.calibration = calibration
         app.state.evaluation_report = report
+        app.state.drift_reference = drift_reference
         app.state.registry_path = registry_path
         app.state.trace_store = store
         app.state.artifact_id = settings.run_directory.name
@@ -142,6 +154,7 @@ def create_app() -> FastAPI:
             app.state.explain_background = None
             app.state.calibration = None
             app.state.evaluation_report = None
+            app.state.drift_reference = None
             app.state.registry_path = None
             app.state.trace_store = None
             app.state.prediction_limiter = None
@@ -158,6 +171,7 @@ def create_app() -> FastAPI:
     app.state.explain_background = None
     app.state.calibration = None
     app.state.evaluation_report = None
+    app.state.drift_reference = None
     app.state.registry_path = None
     app.state.trace_store = None
     app.state.prediction_limiter = None
@@ -552,6 +566,63 @@ def create_app() -> FastAPI:
                 for sha, info in models.items()
             ],
         }
+
+    @app.get(
+        "/monitoring/drift",
+        dependencies=[Depends(require_trace_read_access)],
+    )
+    def drift_status(last: int = Query(500, ge=1, le=10000)) -> dict[str, object]:
+        """Son tahminleri validation referansıyla karşılaştır (PSI).
+
+        Yalnızca sunulan modele ve referansla aynı kalibrasyon durumuna ait
+        kayıtlar kullanılır. Hiçbir kayıt yazılmaz.
+        """
+        reference = app.state.drift_reference
+        store = app.state.trace_store
+        if reference is None:
+            raise HTTPException(
+                status_code=404, detail="Drift referansı yapılandırılmadı."
+            )
+        if store is None:
+            raise HTTPException(status_code=503, detail="Servis hazır değil.")
+        try:
+            current = store.recent_values(
+                last, app.state.model_sha256, bool(reference["calibrated"])
+            )
+        except SQLAlchemyError as error:
+            raise HTTPException(
+                status_code=503, detail="Tahmin kayıtları şu anda okunamıyor."
+            ) from error
+
+        probabilities = current["probabilities"]
+        result: dict[str, object] = {
+            "requests": current["requests"],
+            "records": len(probabilities),
+            "min_records": DRIFT_MIN_RECORDS,
+            "reliable": len(probabilities) >= DRIFT_MIN_RECORDS,
+            "calibrated": reference["calibrated"],
+            "probability_psi": None,
+            "probability_level": None,
+            "ood": None,
+        }
+        if probabilities:
+            prob_ref = reference["probability"]
+            value = psi_from_bins(prob_ref["edges"], prob_ref["shares"], probabilities)
+            result["probability_psi"] = value
+            result["probability_level"] = psi_level(value)
+        ood_ref = reference.get("ood")
+        scores = current["ood_scores"]
+        if ood_ref is not None and scores:
+            value = psi_from_bins(ood_ref["edges"], ood_ref["shares"], scores)
+            flags = current["ood_flags"]
+            result["ood"] = {
+                "records": len(scores),
+                "score_psi": value,
+                "score_level": psi_level(value),
+                "reference_flag_rate": ood_ref["flag_rate"],
+                "current_flag_rate": sum(flags) / len(flags),
+            }
+        return result
 
     @app.get(
         "/predictions",
