@@ -9,6 +9,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from fastapi_boilerplate.app.logging_setup import parse_log_level
+
 
 @dataclass(frozen=True)
 class AppSettings:
@@ -47,6 +49,8 @@ class AppSettings:
         reliable_margin = float(env.get("ML_RELIABLE_MARGIN", "").strip() or "0.30")
         if not 0.0 <= abstain_margin < reliable_margin <= 0.5:
             raise ValueError("Guven esikleri 0 <= abstain < reliable <= 0.5 olmali.")
+        # Geçersiz log seviyesi açılışı durdurur (fail-closed).
+        parse_log_level(env.get("ML_LOG_LEVEL"))
         if not run_directory:
             raise ValueError("ML_RUN_DIR ortam değişkeni tanımlanmalıdır.")
 

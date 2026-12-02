@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
+import os
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
@@ -33,6 +36,13 @@ from fastapi_boilerplate.app.access import (
     require_prediction_access,
     require_trace_read_access,
 )
+from fastapi_boilerplate.app.logging_setup import (
+    REQUEST_ID_HEADER,
+    accept_request_id,
+    configure_logging,
+    current_request_id,
+    parse_log_level,
+)
 from fastapi_boilerplate.app.schemas import (
     ExplanationRequest,
     ExplanationResponse,
@@ -52,8 +62,26 @@ from fastapi_boilerplate.app.settings import AppSettings
 DRIFT_MIN_RECORDS = 100
 
 
+def _log_fields(
+    request: Request, request_id: str, status_code: int, started: float
+) -> dict[str, object]:
+    """Log için izin verilen alanlar. Ham path yerine route şablonu
+    kullanılır; böylece /predictions/{request_id} gibi dinamik parçalar
+    ve sorgu parametreleri loga girmez."""
+    route = request.scope.get("route")
+    template = getattr(route, "path", None) or "<unmatched>"
+    return {
+        "request_id": request_id,
+        "method": request.method,
+        "route": template,
+        "status_code": status_code,
+        "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+    }
+
+
 def create_app() -> FastAPI:
     """Her uygulama için bağımsız kaynaklar oluştur."""
+    logger = configure_logging(parse_log_level(os.environ.get("ML_LOG_LEVEL")))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -209,6 +237,41 @@ def create_app() -> FastAPI:
             )
         return await call_next(request)
 
+    @app.middleware("http")
+    async def request_context(request: Request, call_next):
+        # En dıştaki middleware: her isteğe kimlik verir, süreyi ölçer ve
+        # tek satır log yazar. Beklenmeyen hatalar burada yakalanır; yanıt
+        # yine X-Request-ID taşır ve aynı kimlik hata loguna yazılır.
+        request_id = accept_request_id(
+            request.headers.get(REQUEST_ID_HEADER)
+        ) or str(uuid4())
+        request.state.request_id = request_id
+        token = current_request_id.set(request_id)
+        started = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception as error:
+            logger.exception(
+                "unhandled_error",
+                extra=_log_fields(request, request_id, 500, started)
+                | {"error_type": type(error).__name__},
+            )
+            response = JSONResponse(
+                status_code=500,
+                content={"detail": "Beklenmeyen sunucu hatası."},
+            )
+        else:
+            level = logging.WARNING if response.status_code >= 500 else logging.INFO
+            logger.log(
+                level,
+                "request",
+                extra=_log_fields(request, request_id, response.status_code, started),
+            )
+        finally:
+            current_request_id.reset(token)
+        response.headers[REQUEST_ID_HEADER] = request_id
+        return response
+
     @app.get("/health/live")
     def live() -> dict[str, str]:
         """HTTP uygulamasının yanıt verdiğini bildir."""
@@ -314,6 +377,13 @@ def create_app() -> FastAPI:
                 feature_names=feature_names,
             )
         except (ValueError, TypeError) as error:
+            logger.warning(
+                "handled_error",
+                extra={
+                    "request_id": current_request_id.get(),
+                    "error_type": type(error).__name__,
+                },
+            )
             raise HTTPException(
                 status_code=422,
                 detail="Girdiler model tarafından işlenemedi.",
@@ -361,6 +431,13 @@ def create_app() -> FastAPI:
                 ),
             )
         except SQLAlchemyError as error:
+            logger.warning(
+                "handled_error",
+                extra={
+                    "request_id": current_request_id.get(),
+                    "error_type": type(error).__name__,
+                },
+            )
             raise HTTPException(
                 status_code=503,
                 detail="Tahmin kaydedilemedi. İstek tamamlanamadı.",
@@ -411,6 +488,13 @@ def create_app() -> FastAPI:
                 payload.values,
             )
         except (ValueError, TypeError) as error:
+            logger.warning(
+                "handled_error",
+                extra={
+                    "request_id": current_request_id.get(),
+                    "error_type": type(error).__name__,
+                },
+            )
             raise HTTPException(
                 status_code=422,
                 detail="Girdiler model tarafından işlenemedi.",
@@ -497,6 +581,13 @@ def create_app() -> FastAPI:
                     )
                 )
         except (ValueError, TypeError) as error:
+            logger.warning(
+                "handled_error",
+                extra={
+                    "request_id": current_request_id.get(),
+                    "error_type": type(error).__name__,
+                },
+            )
             raise HTTPException(
                 status_code=422,
                 detail="Girdiler model tarafından işlenemedi.",
@@ -550,6 +641,13 @@ def create_app() -> FastAPI:
             registry = ModelRegistry(path)
             models = registry.models()
         except (RegistryError, OSError) as error:
+            logger.warning(
+                "handled_error",
+                extra={
+                    "request_id": current_request_id.get(),
+                    "error_type": type(error).__name__,
+                },
+            )
             raise HTTPException(
                 status_code=503,
                 detail="Model kayıt defteri okunamıyor.",
@@ -590,6 +688,13 @@ def create_app() -> FastAPI:
                 last, app.state.model_sha256, bool(reference["calibrated"])
             )
         except SQLAlchemyError as error:
+            logger.warning(
+                "handled_error",
+                extra={
+                    "request_id": current_request_id.get(),
+                    "error_type": type(error).__name__,
+                },
+            )
             raise HTTPException(
                 status_code=503, detail="Tahmin kayıtları şu anda okunamıyor."
             ) from error
@@ -639,6 +744,13 @@ def create_app() -> FastAPI:
         try:
             total, items = store.list_recent(limit=limit, offset=offset)
         except SQLAlchemyError as error:
+            logger.warning(
+                "handled_error",
+                extra={
+                    "request_id": current_request_id.get(),
+                    "error_type": type(error).__name__,
+                },
+            )
             raise HTTPException(
                 status_code=503,
                 detail="Tahmin kayıtları şu anda okunamıyor.",
@@ -663,6 +775,13 @@ def create_app() -> FastAPI:
         try:
             trace = store.get(str(request_id))
         except SQLAlchemyError as error:
+            logger.warning(
+                "handled_error",
+                extra={
+                    "request_id": current_request_id.get(),
+                    "error_type": type(error).__name__,
+                },
+            )
             raise HTTPException(
                 status_code=503,
                 detail="Tahmin kaydı şu anda okunamıyor.",
