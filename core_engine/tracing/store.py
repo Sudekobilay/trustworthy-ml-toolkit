@@ -271,6 +271,19 @@ def _validate_trust(
     }
 
 
+# Şema sürümü (schema_version tablosu, tek satır):
+#   v1: schema_version tablosundan önceki tüm şema (prediction_traces,
+#       OOD/trust/feedback/input tabloları, sonradan eklenen nullable sütunlar).
+#       Tablosu olmayan eski veritabanları v1 kabul edilir.
+#   v2: schema_version tablosu eklendi (yalnızca ek; diğer tablolar aynı).
+# Kod sürümünden yeni bir veritabanı açılmaz (fail-closed); sürüm asla düşürülmez.
+SCHEMA_VERSION = 2
+
+
+class SchemaVersionError(RuntimeError):
+    """Veritabanı şeması bu kodun desteklediğinden daha yeni."""
+
+
 class PredictionTraceStore:
     """Her işlemde ayrı oturum kullanan yerel kayıt deposu.
 
@@ -288,8 +301,72 @@ class PredictionTraceStore:
         )
         self._sessions = sessionmaker(bind=self._engine)
 
-        Base.metadata.create_all(self._engine)
-        self._add_missing_columns()
+        # Hiçbir şeyi değiştirmeden önce sürümü kontrol et (fail-closed).
+        try:
+            self._check_schema_version()
+            Base.metadata.create_all(self._engine)
+            self._add_missing_columns()
+            self.schema_version = self._ensure_schema_version()
+        except BaseException:
+            self._engine.dispose()
+            raise
+
+    def _read_schema_version(self) -> int | None:
+        if not inspect(self._engine).has_table("schema_version"):
+            return None
+        with self._engine.connect() as connection:
+            value = connection.execute(
+                text("SELECT MAX(version) FROM schema_version")
+            ).scalar()
+        return None if value is None else int(value)
+
+    def _check_schema_version(self) -> None:
+        stored = self._read_schema_version()
+        if stored is not None and stored > SCHEMA_VERSION:
+            raise SchemaVersionError(
+                f"Veritabanı şema sürümü {stored}, bu kod en fazla "
+                f"{SCHEMA_VERSION} destekliyor; daha yeni bir sürümle açın."
+            )
+
+    def _ensure_schema_version(self) -> int:
+        """schema_version tablosunu oluştur/yükselt; asla düşürme."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._engine.begin() as connection:
+            connection.execute(
+                text(
+                    "CREATE TABLE IF NOT EXISTS schema_version ("
+                    "id INTEGER PRIMARY KEY CHECK (id = 1), "
+                    "version INTEGER NOT NULL, "
+                    "updated_at_utc VARCHAR(40) NOT NULL)"
+                )
+            )
+            stored = connection.execute(
+                text("SELECT version FROM schema_version WHERE id = 1")
+            ).scalar()
+            if stored is None:
+                connection.execute(
+                    text(
+                        "INSERT INTO schema_version (id, version, updated_at_utc) "
+                        "VALUES (1, :v, :t)"
+                    ),
+                    {"v": SCHEMA_VERSION, "t": now},
+                )
+                return SCHEMA_VERSION
+            stored = int(stored)
+            if stored > SCHEMA_VERSION:
+                raise SchemaVersionError(
+                    f"Veritabanı şema sürümü {stored}, bu kod en fazla "
+                    f"{SCHEMA_VERSION} destekliyor."
+                )
+            if stored < SCHEMA_VERSION:
+                connection.execute(
+                    text(
+                        "UPDATE schema_version SET version = :v, updated_at_utc = :t "
+                        "WHERE id = 1 AND version < :v"
+                    ),
+                    {"v": SCHEMA_VERSION, "t": now},
+                )
+            return SCHEMA_VERSION
 
     def _add_missing_columns(self) -> None:
         """Eski veritabanına yeni sütunları veri silmeden ekle.

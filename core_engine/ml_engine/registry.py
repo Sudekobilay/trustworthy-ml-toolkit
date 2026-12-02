@@ -10,6 +10,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -32,8 +35,49 @@ def manifest_sha256(run_dir: Path) -> str:
 
 
 class ModelRegistry:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, lock_timeout: float = 10.0) -> None:
         self.path = Path(path)
+        self.lock_timeout = lock_timeout
+
+    @property
+    def lock_path(self) -> Path:
+        return self.path.with_name(self.path.name + ".lock")
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Surecler arasi kilit: O_CREAT|O_EXCL ile <registry>.lock dosyasi.
+
+        Kilit alinamazsa geri cekilmeli tekrar denenir; zaman asiminda
+        RegistryError. Kilit her durumda finally icinde silinir.
+        """
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + self.lock_timeout
+        delay = 0.005
+        while True:
+            try:
+                fd = os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                break
+            except (FileExistsError, PermissionError) as error:
+                # Windows'ta silinmekte olan dosya PermissionError verebilir.
+                if time.monotonic() >= deadline:
+                    raise RegistryError(
+                        f"Kayit defteri kilidi alinamadi ({self.lock_timeout}s): "
+                        f"{self.lock_path}. Calisan baska bir islem yoksa bu eski "
+                        "(stale) kilit dosyasi elle silinebilir."
+                    ) from error
+                time.sleep(delay)
+                delay = min(delay * 2, 0.1)
+        try:
+            try:
+                os.write(fd, str(os.getpid()).encode("ascii"))
+            finally:
+                os.close(fd)
+            yield
+        finally:
+            try:
+                os.remove(self.lock_path)
+            except FileNotFoundError:
+                pass
 
     def events(self) -> list[dict[str, object]]:
         if not self.path.exists():
@@ -82,6 +126,10 @@ class ModelRegistry:
         return None
 
     def register(self, run_dir: Path, note: str = "") -> str:
+        with self._locked():
+            return self._register(run_dir, note)
+
+    def _register(self, run_dir: Path, note: str) -> str:
         sha = manifest_sha256(run_dir)
         if sha in self.models():
             raise RegistryError("Bu model zaten kayitli.")
@@ -97,6 +145,10 @@ class ModelRegistry:
         return sha
 
     def promote(self, model_sha256: str, note: str = "") -> None:
+        with self._locked():
+            self._promote(model_sha256, note)
+
+    def _promote(self, model_sha256: str, note: str) -> None:
         status = self._status(model_sha256)
         if status == "retired":
             raise RegistryError("Emekli model yayina alinamaz.")
@@ -105,6 +157,10 @@ class ModelRegistry:
         self._append({"event": "promoted", "model_sha256": model_sha256, "note": note})
 
     def rollback(self, note: str = "") -> str:
+        with self._locked():
+            return self._rollback(note)
+
+    def _rollback(self, note: str) -> str:
         """Bir onceki aktif modeli yeniden yayina al (yeni olay eklenir).
 
         Hedef: su anki aktif modelden once en son aktif olan, emekli olmayan
@@ -133,6 +189,10 @@ class ModelRegistry:
         raise RegistryError("Geri donulecek onceki bir model yok.")
 
     def retire(self, model_sha256: str, note: str = "") -> None:
+        with self._locked():
+            self._retire(model_sha256, note)
+
+    def _retire(self, model_sha256: str, note: str) -> None:
         if self._status(model_sha256) == "retired":
             raise RegistryError("Model zaten emekli.")
         self._append({"event": "retired", "model_sha256": model_sha256, "note": note})
@@ -149,7 +209,9 @@ class ModelRegistry:
         event["at_utc"] = datetime.now(UTC).isoformat()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"
-        with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(line)
+        data = line.encode("utf-8")
+        # Tek write + flush + fsync; ikili kip Windows'ta satir sonu cevirisini onler.
+        with self.path.open("ab", buffering=0) as handle:
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())

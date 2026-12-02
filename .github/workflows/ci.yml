@@ -27,4 +27,25 @@ jobs:
       - name: Lint
         run: ruff check .
       - name: Test
+        if: matrix.python-version != '3.12'
+        run: python -m pytest -q
+      - name: Test with coverage
+        if: matrix.python-version == '3.12'
+        run: python -m pytest -q --cov=core_engine --cov=fastapi_boilerplate --cov-report=term-missing:skip-covered
+
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install CPU-only PyTorch
+        run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Install package
+        run: python -m pip install -e ".[ml,trees,dev,api,storage]"
+      - name: Lint
+        run: ruff check .
+      - name: Test
         run: python -m pytest -q

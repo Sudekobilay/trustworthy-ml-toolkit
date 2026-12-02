@@ -25,6 +25,7 @@ trees = [
 ]
 dev = [
     "pytest",
+    "pytest-cov",
     "ruff"
 ]
 api = [
