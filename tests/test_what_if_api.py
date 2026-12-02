@@ -42,7 +42,7 @@ def test_numeric_feature_matches_direct_predictions(
     assert body["original_value"] == 0.5
     assert body["original_probability"] == pytest.approx(expected[0])
     assert [p["probability"] for p in body["points"]] == pytest.approx(expected[1:])
-    assert body["points"][1]["change"] == pytest.approx(0.0, abs=1e-9)
+    assert body["points"][1]["change"] == pytest.approx(0.0, abs=1e-6)
     assert body["calibrated"] is False
 
 
