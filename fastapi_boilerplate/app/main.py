@@ -22,7 +22,7 @@ from core_engine.ml_engine.evaluation_report import load_report
 from core_engine.ml_engine.explain import explain_tabular
 from core_engine.ml_engine.explain_bundle import load_bound_background
 from core_engine.ml_engine.prediction import TabularPredictor
-from core_engine.ml_engine.registry import ModelRegistry
+from core_engine.ml_engine.registry import ModelRegistry, RegistryError
 from core_engine.security.ood_bundle import load_bound_ood
 from core_engine.security.rate_limit import SlidingWindowLimiter
 from core_engine.tracing.store import PredictionTraceStore
@@ -124,6 +124,7 @@ def create_app() -> FastAPI:
         app.state.explain_background = background
         app.state.calibration = calibration
         app.state.evaluation_report = report
+        app.state.registry_path = registry_path
         app.state.trace_store = store
         app.state.artifact_id = settings.run_directory.name
         app.state.model_sha256 = model_sha256
@@ -137,6 +138,7 @@ def create_app() -> FastAPI:
             app.state.explain_background = None
             app.state.calibration = None
             app.state.evaluation_report = None
+            app.state.registry_path = None
             app.state.trace_store = None
             app.state.prediction_limiter = None
             store.close()
@@ -152,6 +154,7 @@ def create_app() -> FastAPI:
     app.state.explain_background = None
     app.state.calibration = None
     app.state.evaluation_report = None
+    app.state.registry_path = None
     app.state.trace_store = None
     app.state.prediction_limiter = None
 
@@ -445,6 +448,42 @@ def create_app() -> FastAPI:
                 detail="Değerlendirme raporu yapılandırılmadı.",
             )
         return report
+
+    @app.get(
+        "/registry",
+        dependencies=[Depends(require_trace_read_access)],
+    )
+    def registry_view() -> dict[str, object]:
+        """Kayıtlı modelleri ve aktif modeli salt okunur göster.
+
+        Dosya her istekte yeniden okunur; yerel klasör yolları döndürülmez.
+        """
+        path = app.state.registry_path
+        if path is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Model kayıt defteri yapılandırılmadı.",
+            )
+        try:
+            registry = ModelRegistry(path)
+            models = registry.models()
+        except (RegistryError, OSError) as error:
+            raise HTTPException(
+                status_code=503,
+                detail="Model kayıt defteri okunamıyor.",
+            ) from error
+        active = next(
+            (sha for sha, info in models.items() if info["status"] == "active"),
+            None,
+        )
+        return {
+            "active_model_sha256": active,
+            "serving_model_sha256": app.state.model_sha256,
+            "models": [
+                {"model_sha256": sha, "run_id": info["run_id"], "status": info["status"]}
+                for sha, info in models.items()
+            ],
+        }
 
     @app.get(
         "/predictions/{request_id}",
