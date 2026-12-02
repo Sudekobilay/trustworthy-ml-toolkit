@@ -258,8 +258,8 @@ python examples/build_drift_reference.py --run-dir <run-dir> --ood-dir <ood-dir>
 python examples/drift_report.py --run-dir <run-dir> --ood-dir <ood-dir> --db <traces.db>
 ```
 
-A GitHub Actions workflow (Python 3.11 and 3.12) is included; it has not run yet
-because of an account billing issue.
+A GitHub Actions workflow runs ruff and the full test suite on Python 3.11 and 3.12
+on every push.
 
 ## License
 
