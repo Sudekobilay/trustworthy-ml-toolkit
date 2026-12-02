@@ -135,3 +135,32 @@ class ExplanationResponse(BaseModel):
     background_sha256: str
     explanations: list[RecordExplanation]
     warning: str | None = None
+
+
+class WhatIfRequest(BaseModel):
+    """Tek kayıtta bir özelliği 1–32 değere ayarlayıp tahmini yeniden al."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    record: PredictionRecord
+    feature: Literal["feature_1", "feature_2", "category_id"]
+    values: Annotated[list[float], Field(min_length=1, max_length=32)]
+
+
+class WhatIfPointResponse(BaseModel):
+    value: float
+    probability: Annotated[float, Field(ge=0, le=1)]
+    change: float
+
+
+class WhatIfResponse(BaseModel):
+    """Karşı-olgusal model sorgusu: modelin davranışını gösterir, nedensellik değil."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    artifact_id: str
+    feature: str
+    original_value: float
+    original_probability: Annotated[float, Field(ge=0, le=1)]
+    calibrated: bool
+    points: list[WhatIfPointResponse]

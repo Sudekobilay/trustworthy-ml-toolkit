@@ -23,6 +23,7 @@ from core_engine.ml_engine.explain import explain_tabular
 from core_engine.ml_engine.explain_bundle import load_bound_background
 from core_engine.ml_engine.prediction import TabularPredictor
 from core_engine.ml_engine.registry import ModelRegistry, RegistryError
+from core_engine.ml_engine.what_if import what_if
 from core_engine.security.ood_bundle import load_bound_ood
 from core_engine.security.rate_limit import SlidingWindowLimiter
 from core_engine.tracing.store import PredictionTraceStore
@@ -40,6 +41,9 @@ from fastapi_boilerplate.app.schemas import (
     PredictionTraceResponse,
     RecordExplanation,
     TrustResponse,
+    WhatIfPointResponse,
+    WhatIfRequest,
+    WhatIfResponse,
 )
 from fastapi_boilerplate.app.settings import AppSettings
 
@@ -349,6 +353,70 @@ def create_app() -> FastAPI:
             ) from error
 
         return response
+
+    @app.post(
+        "/what-if",
+        response_model=WhatIfResponse,
+        dependencies=[Depends(enforce_prediction_limit)],
+    )
+    def what_if_query(payload: WhatIfRequest) -> WhatIfResponse:
+        """Bir özellik değişseydi tahmin nasıl değişirdi? (kayıt tutulmaz)"""
+        predictor = app.state.predictor
+        if predictor is None:
+            raise HTTPException(status_code=503, detail="Servis hazır değil.")
+
+        feature_names = ["feature_1", "feature_2"]
+        if payload.feature == "category_id" and any(
+            value != int(value) or not 0 <= value <= 3 for value in payload.values
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="category_id değerleri 0-3 arası tam sayı olmalıdır.",
+            )
+        calibration = app.state.calibration
+
+        def predict(numerical: np.ndarray, categorical: np.ndarray) -> np.ndarray:
+            probabilities = predictor.predict_proba(
+                numerical, categorical, feature_names=feature_names
+            )
+            if calibration is not None:
+                probabilities = calibrate_probabilities(
+                    calibration.scaler, probabilities
+                )
+            return probabilities
+
+        record = payload.record
+        try:
+            result = what_if(
+                predict,
+                [record.feature_1, record.feature_2],
+                record.category_id,
+                feature_names,
+                "category_id",
+                payload.feature,
+                payload.values,
+            )
+        except (ValueError, TypeError) as error:
+            raise HTTPException(
+                status_code=422,
+                detail="Girdiler model tarafından işlenemedi.",
+            ) from error
+
+        return WhatIfResponse(
+            artifact_id=app.state.artifact_id,
+            feature=result.feature,
+            original_value=result.original_value,
+            original_probability=result.original_probability,
+            calibrated=calibration is not None,
+            points=[
+                WhatIfPointResponse(
+                    value=point.value,
+                    probability=point.probability,
+                    change=point.change,
+                )
+                for point in result.points
+            ],
+        )
 
     @app.post(
         "/explain",
