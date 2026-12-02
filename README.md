@@ -1,13 +1,59 @@
 # Trustworthy ML Toolkit
 
-An open-source toolkit for building, explaining, securing and monitoring
-machine learning prediction services. The focus is not on a single high score,
-but on predictions that can be traced, explained, questioned and safely refused.
+**Prediction services that can be traced, explained, questioned and safely refused.**
 
-## Project status
+A toolkit for building machine learning prediction services that know when not to answer.
+Every prediction comes with a trust decision, an out-of-distribution check,
+an exact explanation and a permanent trace of the model that produced it.
 
-Under active development. The Python library and the FastAPI backend are
-working and tested (308 tests). The Flutter UI has not been started.
+<sub>Python 3.11+ &nbsp;·&nbsp; PyTorch &nbsp;·&nbsp; FastAPI &nbsp;·&nbsp; SQLite &nbsp;·&nbsp; 315 tests</sub>
+
+---
+
+## Why this project?
+
+Most ML demos stop at a single accuracy score. Real prediction services need more:
+
+- **Can I trust this prediction?** Every response carries a trust decision
+  (`reliable`, `uncertain`, `abstain`, `human_review`), not just a probability.
+- **Is this input like anything the model has seen?** Out-of-distribution
+  inputs are detected and flagged.
+- **Why did the model say that?** Exact Shapley values explain each prediction.
+- **Which model answered, and can I prove it?** Every request is stored with the
+  SHA-256 of the model that produced it; artifacts are integrity-checked at startup.
+- **Is the world changing?** A drift report compares live traffic with validation data.
+
+## Contents
+
+- [Features](#features)
+- [Architecture](#architecture)
+- [Quick start](#quick-start)
+- [API](#api)
+- [Results](#results)
+- [Design decisions](#design-decisions)
+- [Production notes](#production-notes)
+- [Project structure](#project-structure)
+- [Roadmap](#roadmap)
+- [Development](#development)
+
+## Features
+
+| Area | What it does | Status |
+|---|---|---|
+| Data pipeline | Batch-based Parquet access, reproducible train / validation / test splits, scaling fitted on train only | Done |
+| Models | PyTorch logistic regression baseline and tabular MLP | Done |
+| Integrity | SHA-256 manifest for every artifact; tampered files stop the service | Done |
+| Evaluation | ROC-AUC, PR-AUC, error analysis, tree-model comparison | Done |
+| Calibration | Brier score, ECE, reliability check | Done |
+| Explainability | Exact Shapley values (own implementation) and what-if analysis | Done |
+| OOD detection | Mahalanobis distance with a quantile threshold | Done |
+| Trust policy | Abstention margins, configurable at startup | Done |
+| Fairness | Demographic parity and equalized odds by group | Done |
+| Model registry | Append-only: register, promote, retire, rollback | Done |
+| Traceability | SQLite traces with model hash, OOD result and trust decision | Done |
+| Drift | PSI of probabilities and OOD scores, OOD flag rate (read-only) | Done |
+| API | FastAPI with API keys, rate limiting and body size limit | Done |
+| Flutter UI | Client for predictions and explanations | Planned |
 
 ## Architecture
 
@@ -26,11 +72,12 @@ flowchart LR
     traces --> drift["Drift report<br/>read-only"]
 ```
 
-**A single `/predict` request**
+**Life of a `/predict` request**
 
 ```mermaid
 flowchart TD
-    req["POST /predict"] --> auth["API key + rate limit"]
+    req["POST /predict"] --> size["Body size limit"]
+    size --> auth["API key + rate limit"]
     auth --> val["Input validation"]
     val --> model["Model probability"]
     model --> oodc["OOD score and flag"]
@@ -38,100 +85,145 @@ flowchart TD
     trust --> save["Save trace, OOD result and trust<br/>in one transaction"]
     save --> resp["Response"]
 ```
-## Implemented
 
-**Data and training**
-- Batch-based Parquet data access with reproducible train / validation / test splits
-- Standardization learned on the training split only
-- PyTorch models: logistic regression baseline and tabular MLP
-- Model artifacts protected by an integrity manifest (SHA-256 of every file)
+## Quick start
 
-**Evaluation**
-- Classification, ranking (ROC-AUC, PR-AUC) and reliability metrics
-- Error analysis and calibration (Brier score, ECE)
-- Comparison against a decision tree and a random forest (scikit-learn, in memory only)
+Requires Python 3.11 or newer.
 
-**Explainability**
-- Exact Shapley values (own implementation, not the SHAP library)
-- What-if analysis
+```bash
+git clone https://github.com/Sudekobilay/trustworthy-ml-toolkit.git
+cd trustworthy-ml-toolkit
+python -m pip install -e ".[ml,trees,dev,api]"
+python -m pytest -q
+```
 
-**Trust and safety**
-- Out-of-distribution detection (Mahalanobis distance, quantile threshold)
-- Abstention / trust policy: `reliable`, `uncertain`, `abstain`, `human_review`
-- Group fairness metrics (demographic parity, equalized odds)
+Start the API (after training a model and creating its artifacts):
 
-**Operations**
-- Append-only model registry (register, promote, retire, rollback)
-- Prediction traces in SQLite: model SHA-256, OOD result and trust decision
-- Drift report: PSI of predicted probabilities and OOD scores, OOD flag rate
+```bash
+export ML_RUN_DIR=artifacts/runs/<run>
+export ML_TRACE_DB=$PWD/artifacts/traces/predictions.db
+export ML_PREDICT_KEY=<random-key>
+export ML_TRACE_READ_KEY=<another-random-key>
+python -m uvicorn fastapi_boilerplate.app.main:create_app --factory --port 8000
+```
 
-**API (FastAPI)**
+### Configuration
 
-| Method | Path | Notes |
+| Variable | Required | Description |
+|---|---|---|
+| `ML_RUN_DIR` | yes | Model artifact directory |
+| `ML_TRACE_DB` | yes | SQLite file for prediction traces |
+| `ML_PREDICT_KEY` | yes | Key for `/predict` and `/explain` (`X-Predict-Key`) |
+| `ML_TRACE_READ_KEY` | yes | Key for reading traces (`X-Trace-Read-Key`); must differ from the predict key |
+| `ML_OOD_DIR` | no | OOD bundle; enables OOD flags |
+| `ML_EXPLAIN_DIR` | no | Explanation background; enables `/explain` |
+| `ML_REGISTRY_PATH` | no | Registry file; the service starts only with the active model |
+| `ML_ABSTAIN_MARGIN` | no | Trust margin for abstaining (default 0.10) |
+| `ML_RELIABLE_MARGIN` | no | Trust margin for reliable predictions (default 0.30) |
+
+## API
+
+| Method | Path | Description |
 |---|---|---|
 | GET | `/health/live`, `/health/ready` | Liveness and readiness |
 | GET | `/model/info` | Loaded model metadata |
-| POST | `/predict` | Probabilities, OOD flag, trust status; every request is traced |
-| POST | `/explain` | Exact Shapley values, up to 8 records |
-| GET | `/predictions/{request_id}` | Stored trace (separate read key) |
+| POST | `/predict` | Probabilities, OOD flag and trust status; every request is traced |
+| POST | `/explain` | Exact Shapley values for up to 8 records |
+| GET | `/predictions/{request_id}` | Stored trace, including model hash and trust decision |
 
-## Results (validation split, synthetic data)
+## Results
 
-| Model | ROC-AUC | PR-AUC | Brier |
-|---|---|---|---|
-| MLP (749 parameters) | 0.840 | 0.845 | 0.163 |
-| Random forest | 0.838 | 0.842 | 0.164 |
-| Decision tree | 0.821 | 0.813 | 0.172 |
+Validation split, synthetic data.
+
+| Model | Parameters | ROC-AUC | PR-AUC | Brier |
+|---|---|---|---|---|
+| MLP | 749 | **0.840** | **0.845** | **0.163** |
+| Random forest | - | 0.838 | 0.842 | 0.164 |
+| Decision tree | - | 0.821 | 0.813 | 0.172 |
+
+**Abstention trade-off**
+
+| Margin | Coverage | Accuracy on covered |
+|---|---|---|
+| 0.10 | 82 % | 80.6 % |
+| 0.30 | 44 % | 90.0 % |
 
 - The logistic baseline (7 parameters) performs about as well as the MLP.
-  All models reach the same ceiling, so the limit comes from the data, not the model.
-- No overfitting: train and validation scores differ by about 0.01.
-- Abstention: with margin 0.10, coverage is 82 % at 80.6 % accuracy;
-  with margin 0.30, coverage is 44 % at 90 % accuracy.
+  All models reach the same ceiling, so the limit comes from the data.
+- Train and validation scores differ by about 0.01: no overfitting.
 - Fairness by category: demographic parity difference 0.263,
   equalized odds difference 0.180.
 
-The dataset is synthetic. These numbers show how the toolkit works,
-not how a real model would perform.
+> The dataset is synthetic. These numbers show how the toolkit works,
+> not how a real model would perform.
 
-## Not yet implemented
+## Design decisions
 
-- Flutter UI
-- Fallback model routing
-- Embedding + MLP and NCF models
-- Controlled retraining
-- Drift alerts and scheduling (the drift report needs real, varied traffic;
-  with a few test requests its PSI values are not meaningful)
+- **Trees are compared but not served.** They gave no improvement over the MLP,
+  and loading pickled models allows arbitrary code execution.
+- **Exact Shapley values instead of the SHAP library.** With few features, exact
+  values are affordable and easier to verify in tests.
+- **Input features are not stored in traces.** Drift is measured on predictions
+  and OOD scores only, to keep personal data out of the database.
+- **Fail closed.** Changed artifacts, an inactive registry model or invalid trust
+  margins stop the service at startup instead of serving silently.
+- **Trust before accuracy.** The service may answer "abstain" or "human_review";
+  a refused prediction is better than a confident wrong one.
 
-Tree models are intentionally not served: they gave no improvement, and
-saving them with pickle would allow code execution when loading.
+## Production notes
 
-## Development installation
+- Request bodies larger than 1 MB (by `Content-Length`) are rejected with 413
+  before they are read. Chunked uploads without a length are not checked by the
+  app; enforce a body limit in a reverse proxy as well.
+- Request timeouts are not enforced inside the app, because a running model call
+  cannot be safely interrupted in Python. Configure them in the ASGI server or a
+  reverse proxy (for example nginx `proxy_read_timeout`).
+- The drift report needs real, varied traffic. With a few test requests its PSI
+  values are not meaningful; the report warns below 100 records.
 
-Requires Python 3.11 or newer. Run from the project root:
+## Project structure
 
-    python -m pip install -e ".[ml,trees,dev,api]"
+```text
+core_engine/            Python library
+  data_pipeline/        Parquet access and splitting
+  features/             Prepared batches and preprocessing
+  ml_engine/            Models, evaluation, explanation, registry, drift
+  security/             Integrity checks, OOD detection, rate limiting
+  tracing/              Prediction trace store (SQLite)
+fastapi_boilerplate/    FastAPI service
+examples/               Command-line tools
+tests/                  315 tests
+```
 
-## Running the API
+## Roadmap
 
-Required environment variables: `ML_RUN_DIR`, `ML_TRACE_DB`,
-`ML_PREDICT_KEY`, `ML_TRACE_READ_KEY` (the two keys must differ).
-Optional: `ML_OOD_DIR`, `ML_EXPLAIN_DIR`, `ML_REGISTRY_PATH`
-(if set, the server starts only with the model that is active in the registry).
+- [x] Training, evaluation and calibration
+- [x] Explainability, OOD detection, trust policy, fairness
+- [x] Registry, traceability and drift report
+- [x] FastAPI backend
+- [ ] Flutter UI
+- [ ] Fallback model routing
+- [ ] Embedding + MLP and NCF models
+- [ ] Controlled retraining, drift alerts and scheduling
 
-    python -m uvicorn fastapi_boilerplate.app.main:create_app --factory --port 8000
+## Development
 
-Requests need the `X-Predict-Key` header; trace reads need `X-Trace-Read-Key`.
+```bash
+python -m pytest -q
+python -m ruff check .
+```
 
-## Command-line tools
+Command-line tools:
 
-    python examples/model_registry.py list
-    python examples/compare_trees.py --run-dir <run-dir>
-    python examples/drift_report.py --run-dir <run-dir> --ood-dir <ood-dir> --db <traces.db>
+```bash
+python examples/model_registry.py list
+python examples/compare_trees.py --run-dir <run-dir>
+python examples/drift_report.py --run-dir <run-dir> --ood-dir <ood-dir> --db <traces.db>
+```
 
-## Quality checks
+A GitHub Actions workflow (Python 3.11 and 3.12) is included; it has not run yet
+because of an account billing issue.
 
-    python -m pytest -q
-    python -m ruff check .
+## License
 
-Both run automatically on GitHub Actions for Python 3.11 and 3.12.
+No license has been chosen yet. All rights reserved by the author.
