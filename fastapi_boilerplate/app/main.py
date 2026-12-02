@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
@@ -89,7 +88,7 @@ def create_app() -> FastAPI:
             window_seconds=settings.prediction_window_seconds,
         )
         # Registry tanimliysa yalnizca aktif model ile acilir.
-        registry_path = os.environ.get("ML_REGISTRY_PATH", "").strip()
+        registry_path = settings.registry_path
         if registry_path:
             active_sha = ModelRegistry(registry_path).active()
             if model_sha256 is None or active_sha != model_sha256:
