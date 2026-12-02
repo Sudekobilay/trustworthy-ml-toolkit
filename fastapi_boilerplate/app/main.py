@@ -14,6 +14,10 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from core_engine.ml_engine.abstention import AbstentionPolicy
+from core_engine.ml_engine.calibration_bundle import (
+    calibrate_probabilities,
+    load_bound_calibration,
+)
 from core_engine.ml_engine.explain import explain_tabular
 from core_engine.ml_engine.explain_bundle import load_bound_background
 from core_engine.ml_engine.prediction import TabularPredictor
@@ -80,6 +84,16 @@ def create_app() -> FastAPI:
             else None
         )
 
+        # Kalibrasyon isteğe bağlıdır; verilirse modele bağlılığı doğrulanır.
+        calibration = (
+            load_bound_calibration(
+                settings.calibration_directory,
+                settings.run_directory,
+            )
+            if settings.calibration_directory is not None
+            else None
+        )
+
         limiter = SlidingWindowLimiter(
             limit=settings.prediction_limit,
             window_seconds=settings.prediction_window_seconds,
@@ -100,6 +114,7 @@ def create_app() -> FastAPI:
         app.state.predictor = predictor
         app.state.ood_bundle = ood_bundle
         app.state.explain_background = background
+        app.state.calibration = calibration
         app.state.trace_store = store
         app.state.artifact_id = settings.run_directory.name
         app.state.model_sha256 = model_sha256
@@ -111,6 +126,7 @@ def create_app() -> FastAPI:
             app.state.predictor = None
             app.state.ood_bundle = None
             app.state.explain_background = None
+            app.state.calibration = None
             app.state.trace_store = None
             app.state.prediction_limiter = None
             store.close()
@@ -124,6 +140,7 @@ def create_app() -> FastAPI:
     app.state.predictor = None
     app.state.ood_bundle = None
     app.state.explain_background = None
+    app.state.calibration = None
     app.state.trace_store = None
     app.state.prediction_limiter = None
 
@@ -198,10 +215,9 @@ def create_app() -> FastAPI:
                 detail="Model hazır değil.",
             )
 
-        return ModelInfoResponse(
-            artifact_id=app.state.artifact_id,
-            **predictor.describe(),
-        )
+        info = predictor.describe()
+        info["calibrated"] = app.state.calibration is not None
+        return ModelInfoResponse(artifact_id=app.state.artifact_id, **info)
 
     @app.post(
         "/predict",
@@ -271,6 +287,10 @@ def create_app() -> FastAPI:
                 detail="Girdiler model tarafından işlenemedi.",
             ) from error
 
+        calibration = app.state.calibration
+        if calibration is not None:
+            probabilities = calibrate_probabilities(calibration.scaler, probabilities)
+
         flagged = (
             ood_result.flagged
             if ood_result is not None
@@ -289,7 +309,7 @@ def create_app() -> FastAPI:
             request_id=str(uuid4()),
             artifact_id=app.state.artifact_id,
             probabilities=probabilities.tolist(),
-            calibrated=False,
+            calibrated=calibration is not None,
             ood=ood_result,
             trust=trust,
         )
