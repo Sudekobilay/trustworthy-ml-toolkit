@@ -9,7 +9,8 @@ from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
 import numpy as np
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from core_engine.ml_engine.abstention import AbstentionPolicy
@@ -149,6 +150,15 @@ def create_app() -> FastAPI:
                 },
             )
 
+    @app.middleware("http")
+    async def limit_body_size(request: Request, call_next):
+        # Buyuk govdeler okunmadan reddedilir (bellek korumasi).
+        length = request.headers.get("content-length", "")
+        if length.isdigit() and int(length) > 1_000_000:
+            return JSONResponse(
+                status_code=413, content={"detail": "Istek govdesi cok buyuk."}
+            )
+        return await call_next(request)
     @app.get("/health/live")
     def live() -> dict[str, str]:
         """HTTP uygulamasının yanıt verdiğini bildir."""
