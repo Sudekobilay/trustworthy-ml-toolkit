@@ -91,7 +91,8 @@ class AppSettings:
             ),
             registry_path=Path(registry_path).resolve() if registry_path else None,
             abstain_margin=abstain_margin,
-            reliable_margin=reliable_margin,            explain_directory=(
+            reliable_margin=reliable_margin,
+            explain_directory=(
                 Path(explain_directory).resolve() if explain_directory else None
             ),
         )

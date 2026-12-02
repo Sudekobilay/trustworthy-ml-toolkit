@@ -38,8 +38,6 @@ from fastapi_boilerplate.app.schemas import (
 )
 from fastapi_boilerplate.app.settings import AppSettings
 
-# Gerçek modelin validation kapsama-doğruluk eğrisinden seçildi
-# (examples/abstention_curve.py). Model değişirse yeniden ölçülmelidir.
 
 def create_app() -> FastAPI:
     """Her uygulama için bağımsız kaynaklar oluştur."""
@@ -161,6 +159,7 @@ def create_app() -> FastAPI:
                 status_code=413, content={"detail": "Istek govdesi cok buyuk."}
             )
         return await call_next(request)
+
     @app.get("/health/live")
     def live() -> dict[str, str]:
         """HTTP uygulamasının yanıt verdiğini bildir."""
