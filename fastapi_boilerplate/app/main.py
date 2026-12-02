@@ -40,8 +40,6 @@ from fastapi_boilerplate.app.settings import AppSettings
 
 # Gerçek modelin validation kapsama-doğruluk eğrisinden seçildi
 # (examples/abstention_curve.py). Model değişirse yeniden ölçülmelidir.
-TRUST_POLICY = AbstentionPolicy(abstain_margin=0.10, reliable_margin=0.30)
-
 
 def create_app() -> FastAPI:
     """Her uygulama için bağımsız kaynaklar oluştur."""
@@ -96,6 +94,10 @@ def create_app() -> FastAPI:
                 raise RuntimeError("Model registry de aktif degil; sunucu acilmadi.")
 
         store = PredictionTraceStore(settings.trace_database)
+        app.state.trust_policy = AbstentionPolicy(
+            abstain_margin=settings.abstain_margin,
+            reliable_margin=settings.reliable_margin,
+        )
 
         app.state.predictor = predictor
         app.state.ood_bundle = ood_bundle
@@ -276,10 +278,10 @@ def create_app() -> FastAPI:
             else [False] * len(probabilities)
         )
         trust = TrustResponse(
-            abstain_margin=TRUST_POLICY.abstain_margin,
-            reliable_margin=TRUST_POLICY.reliable_margin,
+            abstain_margin=app.state.trust_policy.abstain_margin,
+            reliable_margin=app.state.trust_policy.reliable_margin,
             statuses=[
-                TRUST_POLICY.decide(float(p), bool(f)).value
+                app.state.trust_policy.decide(float(p), bool(f)).value
                 for p, f in zip(probabilities.tolist(), flagged, strict=True)
             ],
         )
