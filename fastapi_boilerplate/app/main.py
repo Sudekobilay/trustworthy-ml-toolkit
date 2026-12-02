@@ -18,6 +18,7 @@ from core_engine.ml_engine.calibration_bundle import (
     calibrate_probabilities,
     load_bound_calibration,
 )
+from core_engine.ml_engine.evaluation_report import load_report
 from core_engine.ml_engine.explain import explain_tabular
 from core_engine.ml_engine.explain_bundle import load_bound_background
 from core_engine.ml_engine.prediction import TabularPredictor
@@ -94,6 +95,13 @@ def create_app() -> FastAPI:
             else None
         )
 
+        # Degerlendirme raporu isteğe bağlıdır; başka modele aitse servis başlamaz.
+        report = (
+            load_report(settings.report_directory, settings.run_directory)
+            if settings.report_directory is not None
+            else None
+        )
+
         limiter = SlidingWindowLimiter(
             limit=settings.prediction_limit,
             window_seconds=settings.prediction_window_seconds,
@@ -115,6 +123,7 @@ def create_app() -> FastAPI:
         app.state.ood_bundle = ood_bundle
         app.state.explain_background = background
         app.state.calibration = calibration
+        app.state.evaluation_report = report
         app.state.trace_store = store
         app.state.artifact_id = settings.run_directory.name
         app.state.model_sha256 = model_sha256
@@ -127,6 +136,7 @@ def create_app() -> FastAPI:
             app.state.ood_bundle = None
             app.state.explain_background = None
             app.state.calibration = None
+            app.state.evaluation_report = None
             app.state.trace_store = None
             app.state.prediction_limiter = None
             store.close()
@@ -141,6 +151,7 @@ def create_app() -> FastAPI:
     app.state.ood_bundle = None
     app.state.explain_background = None
     app.state.calibration = None
+    app.state.evaluation_report = None
     app.state.trace_store = None
     app.state.prediction_limiter = None
 
@@ -420,6 +431,20 @@ def create_app() -> FastAPI:
             explanations=explanations,
             warning=warning,
         )
+
+    @app.get(
+        "/model/report",
+        dependencies=[Depends(require_trace_read_access)],
+    )
+    def model_report() -> dict[str, object]:
+        """Yüklü modele bağlı değerlendirme raporunu döndür."""
+        report = app.state.evaluation_report
+        if report is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Değerlendirme raporu yapılandırılmadı.",
+            )
+        return report
 
     @app.get(
         "/predictions/{request_id}",

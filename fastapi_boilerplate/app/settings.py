@@ -22,6 +22,7 @@ class AppSettings:
     explain_directory: Path | None = None
     registry_path: Path | None = None
     calibration_directory: Path | None = None
+    report_directory: Path | None = None
     abstain_margin: float = 0.10
     reliable_margin: float = 0.30
 
@@ -39,6 +40,7 @@ class AppSettings:
         explain_directory = env.get("ML_EXPLAIN_DIR", "").strip()
         registry_path = env.get("ML_REGISTRY_PATH", "").strip()
         calibration_directory = env.get("ML_CALIBRATION_DIR", "").strip()
+        report_directory = env.get("ML_REPORT_DIR", "").strip()
         abstain_margin = float(env.get("ML_ABSTAIN_MARGIN", "").strip() or "0.10")
         reliable_margin = float(env.get("ML_RELIABLE_MARGIN", "").strip() or "0.30")
         if not 0.0 <= abstain_margin < reliable_margin <= 0.5:
@@ -94,6 +96,9 @@ class AppSettings:
             registry_path=Path(registry_path).resolve() if registry_path else None,
             calibration_directory=(
                 Path(calibration_directory).resolve() if calibration_directory else None
+            ),
+            report_directory=(
+                Path(report_directory).resolve() if report_directory else None
             ),
             abstain_margin=abstain_margin,
             reliable_margin=reliable_margin,
