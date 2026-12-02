@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
 import numpy as np
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -484,6 +484,27 @@ def create_app() -> FastAPI:
                 for sha, info in models.items()
             ],
         }
+
+    @app.get(
+        "/predictions",
+        dependencies=[Depends(require_trace_read_access)],
+    )
+    def list_predictions(
+        limit: int = Query(20, ge=1, le=100),
+        offset: int = Query(0, ge=0),
+    ) -> dict[str, object]:
+        """Tahmin kayıtlarını yeniden eskiye sayfalı listele (özet)."""
+        store = app.state.trace_store
+        if store is None:
+            raise HTTPException(status_code=503, detail="Servis hazır değil.")
+        try:
+            total, items = store.list_recent(limit=limit, offset=offset)
+        except SQLAlchemyError as error:
+            raise HTTPException(
+                status_code=503,
+                detail="Tahmin kayıtları şu anda okunamıyor.",
+            ) from error
+        return {"total": total, "limit": limit, "offset": offset, "items": items}
 
     @app.get(
         "/predictions/{request_id}",

@@ -17,7 +17,9 @@ from sqlalchemy import (
     ForeignKey,
     String,
     create_engine,
+    func,
     inspect,
+    select,
     text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
@@ -351,6 +353,42 @@ class PredictionTraceStore:
                 "model_sha256": trace.model_sha256,
                 "trust": trust,
             }
+
+    def list_recent(
+        self, limit: int = 20, offset: int = 0
+    ) -> tuple[int, list[dict[str, object]]]:
+        """Kayıtları yeniden eskiye özet olarak döndür (salt okunur).
+
+        Dönüş: (toplam kayıt sayısı, bu sayfadaki özetler). Ayrıntı için get().
+        """
+        if not 1 <= limit <= 100:
+            raise ValueError("limit 1-100 arasında olmalıdır.")
+        if offset < 0:
+            raise ValueError("offset negatif olamaz.")
+
+        with self._sessions() as session:
+            total = session.scalar(select(func.count()).select_from(PredictionTrace))
+            rows = session.scalars(
+                select(PredictionTrace)
+                .order_by(
+                    PredictionTrace.created_at_utc.desc(),
+                    PredictionTrace.request_id,
+                )
+                .limit(limit)
+                .offset(offset)
+            ).all()
+            items = [
+                {
+                    "request_id": row.request_id,
+                    "artifact_id": row.artifact_id,
+                    "created_at_utc": row.created_at_utc,
+                    "record_count": len(row.probabilities),
+                    "calibrated": row.calibrated,
+                    "model_sha256": row.model_sha256,
+                }
+                for row in rows
+            ]
+        return int(total or 0), items
 
     def close(self) -> None:
         """Veritabanı bağlantı havuzunu serbest bırak."""
