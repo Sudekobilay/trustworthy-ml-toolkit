@@ -6,7 +6,7 @@ A toolkit for building machine learning prediction services that know when not t
 Every prediction comes with a trust decision, an out-of-distribution check,
 an exact explanation and a permanent trace of the model that produced it.
 
-<sub>Python 3.11+ &nbsp;·&nbsp; PyTorch &nbsp;·&nbsp; FastAPI &nbsp;·&nbsp; SQLite &nbsp;·&nbsp; 315 tests</sub>
+<sub>Python 3.11+ &nbsp;·&nbsp; PyTorch &nbsp;·&nbsp; FastAPI &nbsp;·&nbsp; SQLite &nbsp;·&nbsp; 365 tests</sub>
 
 ---
 
@@ -21,7 +21,8 @@ Most ML demos stop at a single accuracy score. Real prediction services need mor
 - **Why did the model say that?** Exact Shapley values explain each prediction.
 - **Which model answered, and can I prove it?** Every request is stored with the
   SHA-256 of the model that produced it; artifacts are integrity-checked at startup.
-- **Is the world changing?** A drift report compares live traffic with validation data.
+- **Is the world changing?** Drift monitoring compares live traffic with a saved
+  validation reference.
 
 ## Contents
 
@@ -41,19 +42,19 @@ Most ML demos stop at a single accuracy score. Real prediction services need mor
 | Area | What it does | Status |
 |---|---|---|
 | Data pipeline | Batch-based Parquet access, reproducible train / validation / test splits, scaling fitted on train only | Done |
-| Models | PyTorch logistic regression baseline and tabular MLP | Done |
+| Models | PyTorch logistic regression baseline and tabular MLP with category embeddings | Done |
 | Integrity | SHA-256 manifest for every artifact; tampered files stop the service | Done |
-| Evaluation | ROC-AUC, PR-AUC, error analysis, tree-model comparison | Done |
-| Calibration | Brier score, ECE, reliability check | Done |
-| Explainability | Exact Shapley values (own implementation) and what-if analysis | Done |
+| Evaluation | ROC-AUC, PR-AUC, error analysis, tree-model comparison; validation and test report saved as a model-bound artifact | Done |
+| Calibration | Brier score, ECE; temperature scaling bound to the model and applied by the API | Done |
+| Explainability | Exact Shapley values (own implementation) and what-if queries, both served by the API | Done |
 | OOD detection | Mahalanobis distance with a quantile threshold | Done |
 | Trust policy | Abstention margins, configurable at startup | Done |
 | Fairness | Demographic parity and equalized odds by group | Done |
 | Model registry | Append-only: register, promote, retire, rollback | Done |
 | Traceability | SQLite traces with model hash, OOD result and trust decision | Done |
-| Drift | PSI of probabilities and OOD scores, OOD flag rate (read-only) | Done |
+| Drift | PSI of probabilities and OOD scores, OOD flag rate, against a model-bound reference (read-only) | Done |
 | API | FastAPI with API keys, rate limiting and body size limit | Done |
-| Flutter UI | Client for predictions and explanations | Planned |
+| User interface | Client for predictions, explanations and monitoring | Planned |
 
 ## Architecture
 
@@ -63,13 +64,17 @@ flowchart LR
     train --> run["Model artifacts<br/>+ integrity manifest"]
     data --> ood["OOD bundle"]
     data --> bg["Explanation background"]
+    data --> cal["Calibration bundle"]
+    data --> ref["Evaluation report<br/>drift reference"]
     run --> reg["Model registry<br/>append-only"]
     reg -. "active model check" .-> api
     run --> api["FastAPI service"]
     ood --> api
     bg --> api
+    cal --> api
+    ref --> api
     api --> traces[("Prediction traces<br/>SQLite")]
-    traces --> drift["Drift report<br/>read-only"]
+    traces --> drift["Drift monitoring<br/>read-only"]
 ```
 
 **Life of a `/predict` request**
@@ -80,7 +85,8 @@ flowchart TD
     size --> auth["API key + rate limit"]
     auth --> val["Input validation"]
     val --> model["Model probability"]
-    model --> oodc["OOD score and flag"]
+    model --> calib["Calibration (optional)"]
+    calib --> oodc["OOD score and flag"]
     oodc --> trust["Trust decision<br/>reliable / uncertain / abstain / human_review"]
     trust --> save["Save trace, OOD result and trust<br/>in one transaction"]
     save --> resp["Response"]
@@ -113,13 +119,20 @@ python -m uvicorn fastapi_boilerplate.app.main:create_app --factory --port 8000
 |---|---|---|
 | `ML_RUN_DIR` | yes | Model artifact directory |
 | `ML_TRACE_DB` | yes | SQLite file for prediction traces |
-| `ML_PREDICT_KEY` | yes | Key for `/predict` and `/explain` (`X-Predict-Key`) |
-| `ML_TRACE_READ_KEY` | yes | Key for reading traces (`X-Trace-Read-Key`); must differ from the predict key |
+| `ML_PREDICT_KEY` | yes | Key for `/predict`, `/explain` and `/what-if` (`X-Predict-Key`) |
+| `ML_TRACE_READ_KEY` | yes | Key for read endpoints (`X-Trace-Read-Key`); must differ from the predict key |
 | `ML_OOD_DIR` | no | OOD bundle; enables OOD flags |
 | `ML_EXPLAIN_DIR` | no | Explanation background; enables `/explain` |
-| `ML_REGISTRY_PATH` | no | Registry file; the service starts only with the active model |
+| `ML_CALIBRATION_DIR` | no | Calibration bundle; probabilities are calibrated |
+| `ML_REPORT_DIR` | no | Evaluation report; enables `/model/report` |
+| `ML_DRIFT_REFERENCE_DIR` | no | Drift reference; enables `/monitoring/drift` |
+| `ML_REGISTRY_PATH` | no | Registry file; the service starts only with the active model and serves `/registry` |
 | `ML_ABSTAIN_MARGIN` | no | Trust margin for abstaining (default 0.10) |
 | `ML_RELIABLE_MARGIN` | no | Trust margin for reliable predictions (default 0.30) |
+| `ML_PREDICTION_LIMIT`, `ML_PREDICTION_WINDOW_SECONDS` | no | Rate limit for prediction endpoints (default 60 per 60 s) |
+
+Every optional bundle, report and reference is bound to the model. If one belongs
+to another model, the service refuses to start.
 
 ## API
 
@@ -129,11 +142,20 @@ python -m uvicorn fastapi_boilerplate.app.main:create_app --factory --port 8000
 | GET | `/model/info` | Loaded model metadata |
 | POST | `/predict` | Probabilities, OOD flag and trust status; every request is traced |
 | POST | `/explain` | Exact Shapley values for up to 8 records |
-| GET | `/predictions/{request_id}` | Stored trace, including model hash and trust decision |
+| POST | `/what-if` | Change one feature to 1-32 values and see how the probability moves; not stored |
+| GET | `/predictions` | Paginated list of stored predictions, newest first (read key) |
+| GET | `/predictions/{request_id}` | Stored trace, including model hash and trust decision (read key) |
+| GET | `/model/report` | Saved validation and test report of the loaded model (read key) |
+| GET | `/registry` | Registered models and the active one, read-only (read key) |
+| GET | `/monitoring/drift` | PSI of recent predictions against the validation reference (read key) |
+
+`POST` endpoints use the predict key and the rate limit. What-if results show how
+the model behaves; they do not prove that the change would have that effect in the
+real world.
 
 ## Results
 
-Validation split, synthetic data.
+Model comparison on the validation split, synthetic data.
 
 | Model | Parameters | ROC-AUC | PR-AUC | Brier |
 |---|---|---|---|---|
@@ -141,18 +163,30 @@ Validation split, synthetic data.
 | Random forest | - | 0.838 | 0.842 | 0.164 |
 | Decision tree | - | 0.821 | 0.813 | 0.172 |
 
-**Abstention trade-off**
+**Final evaluation of the served MLP**
+
+Generated by `examples/build_evaluation_report.py` and served by `/model/report`.
+The test split was used once, after all choices were made on validation.
+
+| Split | Records | ROC-AUC | PR-AUC | Brier | ECE |
+|---|---|---|---|---|---|
+| Validation | 14,774 | 0.840 | 0.845 | 0.163 | 0.008 |
+| Test | 14,994 | 0.834 | 0.845 | 0.166 | 0.011 |
+
+**Abstention trade-off (test split)**
 
 | Margin | Coverage | Accuracy on covered |
 |---|---|---|
-| 0.10 | 82 % | 80.6 % |
-| 0.30 | 44 % | 90.0 % |
+| 0.10 | 81.9 % | 79.5 % |
+| 0.30 | 43.3 % | 89.4 % |
 
 - The logistic baseline (7 parameters) performs about as well as the MLP.
   All models reach the same ceiling, so the limit comes from the data.
-- Train and validation scores differ by about 0.01: no overfitting.
-- Fairness by category: demographic parity difference 0.263,
-  equalized odds difference 0.180.
+- Train, validation and test scores differ by about 0.01: no overfitting, and the
+  trust margins chosen on validation hold on the test split.
+- Fairness by category on the test split: demographic parity difference 0.283,
+  equalized odds difference 0.193. The toolkit reports these gaps; it does not
+  correct them.
 
 > The dataset is synthetic. These numbers show how the toolkit works,
 > not how a real model would perform.
@@ -178,8 +212,10 @@ Validation split, synthetic data.
 - Request timeouts are not enforced inside the app, because a running model call
   cannot be safely interrupted in Python. Configure them in the ASGI server or a
   reverse proxy (for example nginx `proxy_read_timeout`).
-- The drift report needs real, varied traffic. With a few test requests its PSI
-  values are not meaningful; the report warns below 100 records.
+- Drift monitoring needs real, varied traffic. With a few test requests its PSI
+  values are not meaningful; it reports `reliable: false` below 100 records.
+  Only predictions from the served model with the same calibration setting as the
+  reference are compared.
 
 ## Project structure
 
@@ -192,18 +228,16 @@ core_engine/            Python library
   tracing/              Prediction trace store (SQLite)
 fastapi_boilerplate/    FastAPI service
 examples/               Command-line tools
-tests/                  315 tests
+tests/                  365 tests
 ```
 
 ## Roadmap
 
 - [x] Training, evaluation and calibration
 - [x] Explainability, OOD detection, trust policy, fairness
-- [x] Registry, traceability and drift report
-- [x] FastAPI backend
-- [ ] Flutter UI
-- [ ] Fallback model routing
-- [ ] Embedding + MLP and NCF models
+- [x] Registry with rollback, traceability and drift monitoring
+- [x] FastAPI backend with reports, registry, what-if and drift endpoints
+- [ ] CORS and user interface
 - [ ] Controlled retraining, drift alerts and scheduling
 
 ## Development
@@ -217,7 +251,10 @@ Command-line tools:
 
 ```bash
 python examples/model_registry.py list
+python examples/model_registry.py rollback --note "reason"
 python examples/compare_trees.py --run-dir <run-dir>
+python examples/build_evaluation_report.py --run-dir <run-dir>
+python examples/build_drift_reference.py --run-dir <run-dir> --ood-dir <ood-dir> [--calibration-dir <cal-dir>]
 python examples/drift_report.py --run-dir <run-dir> --ood-dir <ood-dir> --db <traces.db>
 ```
 
