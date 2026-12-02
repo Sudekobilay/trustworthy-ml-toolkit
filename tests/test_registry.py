@@ -91,3 +91,57 @@ def test_file_is_append_only(tmp_path: Path) -> None:
     after = path.read_bytes()
     assert after.startswith(before)
     assert len(registry.events()) == 3
+
+
+def _three_models(tmp_path: Path) -> tuple[ModelRegistry, str, str, str]:
+    registry = ModelRegistry(tmp_path / "events.jsonl")
+    a, b, c = (registry.register(_run(tmp_path, n)) for n in ("run_a", "run_b", "run_c"))
+    return registry, a, b, c
+
+
+def test_rollback_returns_to_previous_active(tmp_path: Path) -> None:
+    registry, a, b, _ = _three_models(tmp_path)
+    registry.promote(a)
+    registry.promote(b)
+    assert registry.rollback(note="b bozuk") == a
+    assert registry.active() == a
+    assert registry.models()[b]["status"] == "inactive"
+    last = registry.events()[-1]
+    assert last["rollback_from"] == b and last["note"] == "b bozuk"
+
+
+def test_rollback_skips_retired_models(tmp_path: Path) -> None:
+    registry, a, b, c = _three_models(tmp_path)
+    registry.promote(a)
+    registry.promote(b)
+    registry.promote(c)
+    registry.retire(b)
+    assert registry.rollback() == a
+
+
+def test_rollback_twice_goes_back_and_forth(tmp_path: Path) -> None:
+    registry, a, b, _ = _three_models(tmp_path)
+    registry.promote(a)
+    registry.promote(b)
+    registry.rollback()
+    assert registry.rollback() == b
+
+
+def test_rollback_without_previous_model_is_rejected(tmp_path: Path) -> None:
+    registry, a, _, _ = _three_models(tmp_path)
+    with pytest.raises(RegistryError):
+        registry.rollback()
+    registry.promote(a)
+    before = registry.path.read_bytes()
+    with pytest.raises(RegistryError):
+        registry.rollback()
+    assert registry.path.read_bytes() == before
+
+
+def test_rollback_keeps_old_lines(tmp_path: Path) -> None:
+    registry, a, b, _ = _three_models(tmp_path)
+    registry.promote(a)
+    registry.promote(b)
+    before = registry.path.read_bytes()
+    registry.rollback()
+    assert registry.path.read_bytes().startswith(before)

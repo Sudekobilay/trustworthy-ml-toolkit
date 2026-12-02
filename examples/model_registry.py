@@ -3,6 +3,7 @@
 Ornekler:
   python examples/model_registry.py register --run-dir artifacts/runs/<id> --note "..."
   python examples/model_registry.py promote --sha <sha256>
+  python examples/model_registry.py rollback --note "..."
   python examples/model_registry.py list
 """
 
@@ -32,6 +33,9 @@ def main() -> int:
         command.add_argument("--sha", required=True)
         command.add_argument("--note", default="")
 
+    rollback = commands.add_parser("rollback", help="Onceki aktif modele don")
+    rollback.add_argument("--note", default="")
+
     commands.add_parser("list", help="Kayitli modelleri goster")
     args = parser.parse_args()
     registry = ModelRegistry(args.registry)
@@ -45,6 +49,10 @@ def main() -> int:
         elif args.command == "promote":
             registry.promote(args.sha, note=args.note)
             print(f"YAYINDA: {args.sha}")
+        elif args.command == "rollback":
+            previous = registry.active()
+            sha = registry.rollback(note=args.note)
+            print(f"GERI ALINDI: {previous} -> {sha}")
         elif args.command == "retire":
             registry.retire(args.sha, note=args.note)
             print(f"EMEKLI: {args.sha}")

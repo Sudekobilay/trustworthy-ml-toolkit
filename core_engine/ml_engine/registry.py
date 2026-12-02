@@ -104,6 +104,34 @@ class ModelRegistry:
             raise RegistryError("Model zaten aktif.")
         self._append({"event": "promoted", "model_sha256": model_sha256, "note": note})
 
+    def rollback(self, note: str = "") -> str:
+        """Bir onceki aktif modeli yeniden yayina al (yeni olay eklenir).
+
+        Hedef: su anki aktif modelden once en son aktif olan, emekli olmayan
+        model. Eski satirlar degismez; geri alma bir 'promoted' olayidir.
+        """
+        current = self.active()
+        if current is None:
+            raise RegistryError("Aktif model yok; geri alinacak bir sey yok.")
+        models = self.models()
+        promoted = [
+            str(event["model_sha256"])
+            for event in self.events()
+            if event["event"] == "promoted"
+        ]
+        for sha in reversed(promoted):
+            if sha != current and models[sha]["status"] != "retired":
+                self._append(
+                    {
+                        "event": "promoted",
+                        "model_sha256": sha,
+                        "rollback_from": current,
+                        "note": note or "rollback",
+                    }
+                )
+                return sha
+        raise RegistryError("Geri donulecek onceki bir model yok.")
+
     def retire(self, model_sha256: str, note: str = "") -> None:
         if self._status(model_sha256) == "retired":
             raise RegistryError("Model zaten emekli.")
