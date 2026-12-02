@@ -147,6 +147,30 @@ def build_parquet(config: BuilderConfig) -> Path:
     return output_path
 
 
+def build_parquet_with_manifest(config: BuilderConfig) -> Path:
+    """build_parquet + schema.json + dataset_manifest.json next to the file.
+
+    Parquet bytes are identical to :func:`build_parquet`.
+    """
+    from core_engine.data_pipeline.ingest import (
+        MANIFEST_FILE,
+        SCHEMA_FILE,
+        write_dataset_manifest,
+    )
+    from core_engine.data_pipeline.schema import synthetic_schema
+
+    directory = Path(config.output_path).parent
+    for name in (SCHEMA_FILE, MANIFEST_FILE):
+        if (directory / name).exists():
+            raise FileExistsError(f"Çıktı zaten var: {directory / name}")
+
+    result = build_parquet(config)
+    schema = synthetic_schema()
+    schema.save(directory / SCHEMA_FILE)
+    write_dataset_manifest(directory, result.name, schema, quality=None)
+    return result
+
+
 def main() -> None:
     """Komut satırından veri üret."""
     parser = argparse.ArgumentParser(
@@ -160,6 +184,11 @@ def main() -> None:
     parser.add_argument("--rows", type=int, default=100_000)
     parser.add_argument("--batch-size", type=int, default=10_000)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--with-manifest",
+        action="store_true",
+        help="schema.json ve dataset_manifest.json da yaz.",
+    )
     args = parser.parse_args()
 
     try:
@@ -169,7 +198,8 @@ def main() -> None:
             batch_size=args.batch_size,
             seed=args.seed,
         )
-        result = build_parquet(config)
+        builder = build_parquet_with_manifest if args.with_manifest else build_parquet
+        result = builder(config)
     except (ValueError, FileExistsError) as error:
         parser.error(str(error))
 
