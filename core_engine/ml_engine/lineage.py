@@ -137,9 +137,14 @@ def dataset_lineage_from_manifest(
     dataset_dir: Path, manifest: dict[str, Any]
 ) -> dict[str, Any]:
     """Dataset link for an ingested dataset directory."""
-    from core_engine.data_pipeline.ingest import MANIFEST_FILE
+    from core_engine.data_pipeline.ingest import (
+        MANIFEST_FILE,
+        dataset_sha256,
+        manifest_parts,
+    )
 
-    return {
+    parts = manifest_parts(manifest)
+    record: dict[str, Any] = {
         "kind": "ingested",
         "path": str(Path(dataset_dir).resolve()),
         "directory_name": Path(dataset_dir).resolve().name,
@@ -153,6 +158,13 @@ def dataset_lineage_from_manifest(
         "source_file": manifest.get("source_file"),
         "source_sha256": manifest.get("source_sha256"),
     }
+    if len(parts) > 1:
+        # Multi-part (appended) dataset: identity is the hash over the
+        # ordered parts; every part is re-hashed by ``verify``.
+        record["dataset_sha256"] = dataset_sha256(parts)
+        record["parts"] = [{"file": p["file"], "sha256": p["sha256"],
+                            "rows": p["rows"]} for p in parts]
+    return record
 
 
 def dataset_lineage_from_parquet(parquet_path: Path) -> dict[str, Any]:
@@ -181,7 +193,8 @@ def lineage_summary(report: object) -> dict[str, object] | None:
     dataset = lineage.get("dataset")
     dataset = dataset if isinstance(dataset, dict) else {}
     return {
-        "dataset_sha256": dataset.get("parquet_sha256"),
+        "dataset_sha256": dataset.get("dataset_sha256")
+        or dataset.get("parquet_sha256"),
         "schema_sha256": dataset.get("schema_sha256"),
         "split_sha256": lineage.get("split_sha256"),
     }
@@ -218,6 +231,20 @@ def _locate_dataset(dataset: dict[str, Any], data_root: Path | None) -> Path:
     if data_root.is_file():
         return data_root
     return data_root / str(dataset.get("parquet_file"))
+
+
+def _bad_part(location: Path, dataset: dict[str, Any]) -> str | None:
+    """First problem among the recorded parts of a multi-part dataset."""
+    parts = dataset.get("parts")
+    if not isinstance(parts, list):
+        return None
+    for part in parts:
+        path = location / str(part.get("file"))
+        if not path.is_file():
+            return f"{path.name} missing"
+        if sha256_file(path) != part.get("sha256"):
+            return f"part sha256 mismatch: {path.name}"
+    return None
 
 
 def _recompute_split(
@@ -356,6 +383,8 @@ def verify_lineage(
                 links["dataset"] = _link("broken", f"{parquet.name} missing")
             elif sha256_file(parquet) != dataset.get("parquet_sha256"):
                 links["dataset"] = _link("broken", "parquet sha256 mismatch")
+            elif bad_part := _bad_part(location, dataset):
+                links["dataset"] = _link("broken", bad_part)
             elif not ds_manifest_ok:
                 links["dataset"] = _link("broken", "dataset_manifest.json changed")
             else:

@@ -16,7 +16,11 @@ from torch.utils.data import IterableDataset
 
 from core_engine.data_pipeline.dataset import TensorBatch
 from core_engine.data_pipeline.group_splitting import GroupSplitter
-from core_engine.data_pipeline.ingest import SCHEMA_FILE, verify_dataset
+from core_engine.data_pipeline.ingest import (
+    SCHEMA_FILE,
+    manifest_parts,
+    verify_dataset,
+)
 from core_engine.data_pipeline.schema import DatasetSchema
 from core_engine.data_pipeline.splitting import (
     RecordSplitter,
@@ -75,7 +79,14 @@ class IngestedParquetDataset(IterableDataset[TensorBatch]):
         self.dataset_dir = Path(dataset_dir)
         self.schema, self.manifest = load_dataset_schema(self.dataset_dir)
         self.parquet_path = self.dataset_dir / str(self.manifest["parquet_file"])
-        self.parquet_sha256 = str(self.manifest["parquet_sha256"])
+        # All parts in manifest order (one for single-file datasets).
+        self.parquet_paths = [
+            self.dataset_dir / str(p["file"]) for p in manifest_parts(self.manifest)
+        ]
+        # Dataset identity: equals the Parquet SHA-256 for single-part data.
+        self.parquet_sha256 = str(
+            self.manifest.get("dataset_sha256") or self.manifest["parquet_sha256"]
+        )
         self.batch_size = batch_size
         self.split = split
         self.splitter = RecordSplitter(split_config)
@@ -114,61 +125,67 @@ class IngestedParquetDataset(IterableDataset[TensorBatch]):
         if self.group_column is not None and self.group_column not in columns:
             columns.append(self.group_column)
         offset = 0
-        with pq.ParquetFile(self.parquet_path) as parquet_file:
-            for batch in parquet_file.iter_batches(
-                batch_size=self.batch_size, columns=columns, use_threads=False
-            ):
-                rows = batch.num_rows
-                for name in columns:
-                    if batch.column(name).null_count:
-                        raise ValueError(
-                            f"Column {name!r} has missing values; "
-                            "training needs complete rows."
-                        )
-                arrays = {
-                    name: batch.column(name).to_numpy(zero_copy_only=False)
-                    for name in columns
-                }
-                if self.id_name is not None:
-                    record_ids = arrays[self.id_name].astype(np.int64)
-                    if (record_ids < 0).any():
-                        raise ValueError("id values must be non-negative.")
-                else:
-                    record_ids = np.arange(offset, offset + rows, dtype=np.int64)
-                offset += rows
-
-                numerical = np.column_stack(
-                    [arrays[n] for n in self.numerical_names]
-                ).astype(np.float32)
-                if not np.isfinite(numerical).all():
-                    raise ValueError("Numerical features must be finite.")
-                categorical = np.column_stack(
-                    [arrays[n] for n in self.categorical_names]
-                ).astype(np.int64)
-                targets = np.array(
-                    [is_positive(v) for v in arrays[target_name].tolist()],
-                    dtype=np.float32,
-                )
-
-                if self.split is not None:
-                    mask = self._split_mask(
-                        record_ids,
-                        None
-                        if self.group_column is None
-                        else arrays[self.group_column].tolist(),
+        for batch in self._batches(columns):
+            rows = batch.num_rows
+            for name in columns:
+                if batch.column(name).null_count:
+                    raise ValueError(
+                        f"Column {name!r} has missing values; "
+                        "training needs complete rows."
                     )
-                    if not mask.any():
-                        continue
-                    record_ids = record_ids[mask]
-                    numerical = numerical[mask]
-                    categorical = categorical[mask]
-                    targets = targets[mask]
+            arrays = {
+                name: batch.column(name).to_numpy(zero_copy_only=False)
+                for name in columns
+            }
+            if self.id_name is not None:
+                record_ids = arrays[self.id_name].astype(np.int64)
+                if (record_ids < 0).any():
+                    raise ValueError("id values must be non-negative.")
+            else:
+                record_ids = np.arange(offset, offset + rows, dtype=np.int64)
+            offset += rows
 
-                yield TensorBatch(
-                    record_id=torch.from_numpy(record_ids.copy()),
-                    numerical=torch.from_numpy(np.ascontiguousarray(numerical)),
-                    categorical=torch.from_numpy(np.ascontiguousarray(categorical)),
-                    target=torch.from_numpy(targets),
+            numerical = np.column_stack(
+                [arrays[n] for n in self.numerical_names]
+            ).astype(np.float32)
+            if not np.isfinite(numerical).all():
+                raise ValueError("Numerical features must be finite.")
+            categorical = np.column_stack(
+                [arrays[n] for n in self.categorical_names]
+            ).astype(np.int64)
+            targets = np.array(
+                [is_positive(v) for v in arrays[target_name].tolist()],
+                dtype=np.float32,
+            )
+
+            if self.split is not None:
+                mask = self._split_mask(
+                    record_ids,
+                    None
+                    if self.group_column is None
+                    else arrays[self.group_column].tolist(),
+                )
+                if not mask.any():
+                    continue
+                record_ids = record_ids[mask]
+                numerical = numerical[mask]
+                categorical = categorical[mask]
+                targets = targets[mask]
+
+            yield TensorBatch(
+                record_id=torch.from_numpy(record_ids.copy()),
+                numerical=torch.from_numpy(np.ascontiguousarray(numerical)),
+                categorical=torch.from_numpy(np.ascontiguousarray(categorical)),
+                target=torch.from_numpy(targets),
+            )
+
+    def _batches(self, columns: list[str]) -> Iterator:
+        """Record batches over all parts, in manifest order (row positions
+        continue across parts)."""
+        for path in self.parquet_paths:
+            with pq.ParquetFile(path) as parquet_file:
+                yield from parquet_file.iter_batches(
+                    batch_size=self.batch_size, columns=columns, use_threads=False
                 )
 
     def _split_mask(self, record_ids: np.ndarray, groups: list | None) -> np.ndarray:
@@ -197,27 +214,24 @@ class IngestedParquetDataset(IterableDataset[TensorBatch]):
             columns.append(self.group_column)
         values: list = []
         offset = 0
-        with pq.ParquetFile(self.parquet_path) as parquet_file:
-            for batch in parquet_file.iter_batches(
-                batch_size=self.batch_size, columns=columns, use_threads=False
-            ):
-                rows = batch.num_rows
-                column = batch.column(name).to_pylist()
-                if self.id_name is not None:
-                    record_ids = np.asarray(
-                        batch.column(self.id_name).to_pylist(), dtype=np.int64
-                    )
-                else:
-                    record_ids = np.arange(offset, offset + rows, dtype=np.int64)
-                offset += rows
-                if self.split is None:
-                    values.extend(column)
-                    continue
-                groups = (
-                    None
-                    if self.group_column is None
-                    else batch.column(self.group_column).to_pylist()
+        for batch in self._batches(columns):
+            rows = batch.num_rows
+            column = batch.column(name).to_pylist()
+            if self.id_name is not None:
+                record_ids = np.asarray(
+                    batch.column(self.id_name).to_pylist(), dtype=np.int64
                 )
-                mask = self._split_mask(record_ids, groups)
-                values.extend(v for v, keep in zip(column, mask, strict=True) if keep)
+            else:
+                record_ids = np.arange(offset, offset + rows, dtype=np.int64)
+            offset += rows
+            if self.split is None:
+                values.extend(column)
+                continue
+            groups = (
+                None
+                if self.group_column is None
+                else batch.column(self.group_column).to_pylist()
+            )
+            mask = self._split_mask(record_ids, groups)
+            values.extend(v for v, keep in zip(column, mask, strict=True) if keep)
         return values

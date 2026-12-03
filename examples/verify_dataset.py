@@ -20,6 +20,9 @@ def main() -> int:
         print(f"FAILED: {error}")
         return 1
     print(f"OK: {manifest['parquet_file']} rows={manifest['rows']}")
+    parts = manifest.get("parts") or []
+    if len(parts) > 1:
+        print(f"parts={len(parts)} dataset_sha256={manifest['dataset_sha256']}")
     return 0
 
 

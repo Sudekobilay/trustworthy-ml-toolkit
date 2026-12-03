@@ -151,6 +151,78 @@ ingested dataset directory containing:
 Training verifies these hashes before reading the data
 (`examples/verify_dataset.py` checks them on demand).
 
+Quality checks run vectorized with `pyarrow.compute` (null / empty, wrong type,
+NaN, inf, range, unknown category). Values the vectorized path cannot reproduce
+exactly (non-ASCII text, spellings such as `nan`, `1_000`, `+5`, integers beyond
+2^53, unusual Arrow types) fall back to the row-by-row reference checks, so counts,
+dropped/rejected rows and the written Parquet are identical to the previous
+implementation (`tests/test_quality_vectorized.py` compares both on random and
+edge-case batches and on Parquet bytes).
+
+`quality_report.json` also contains a report-only profile of the written rows
+(the invalid-row policy ignores it):
+
+- `duplicate_rows`: exact duplicate rows, counted with a vectorized 64-bit hash
+  over all columns (a hash collision could over-count; probability about
+  n^2 / 2^65).
+- `outliers`: per `numerical` column, values outside
+  `[Q1 - 1.5*IQR, Q3 + 1.5*IQR]` (numpy linear quantiles over non-null values);
+  `outlier_rule` states the rule.
+
+### Several files, formats and appends
+
+```bash
+# CSV, JSON Lines (.jsonl/.ndjson) and Parquet with the same columns -> one dataset
+python examples/ingest_dataset.py --input part1.csv part2.jsonl part3.parquet \
+    --schema schema.json --out data/my_ingested
+
+# Later: add only files that were not ingested before (by SHA-256)
+python examples/ingest_dataset.py --input part3.parquet part4.csv \
+    --out data/my_ingested --append
+```
+
+- Inputs are read in sorted path order, so the result does not depend on the
+  order given. Two inputs with identical content are refused. JSON Lines files
+  are read whole, and Arrow infers one type per key.
+- The manifest keeps every old field and adds `sources` (file, format, SHA-256,
+  rows read / valid, part), `parts` (file, SHA-256, rows, in order),
+  `dataset_sha256` and `append_history`. `source_file` / `source_sha256` are set
+  only when there is exactly one source.
+- `--append` first verifies the dataset, skips sources whose SHA-256 is already
+  recorded, writes the new rows to one new part
+  (`<name>_v<version>.part-0001.parquet`, plus `quality_report.part-0001.json`)
+  under a temporary name, renames it into place and finally replaces
+  `dataset_manifest.json` atomically. Existing files are never modified or
+  deleted; if the append fails (for example `invalid_row_policy=reject`), the
+  dataset is unchanged. The schema is the dataset's own `schema.json`
+  (`--schema`, if given, must match it). Duplicate and outlier counts of an
+  append describe that part only.
+- Dataset identity: `dataset_sha256` equals the Parquet SHA-256 for a single
+  part (so existing datasets and runs keep their hashes) and is the SHA-256 of
+  the ordered `[file, sha256]` list of parts otherwise. `verify_dataset` checks
+  every part, the per-part and total row counts and `dataset_sha256`; manifests
+  written before this change (no `parts`) verify as one part. Training reads all
+  parts in order (row positions continue across parts) and lineage records
+  `dataset_sha256` and the parts; `lineage verify` re-hashes each part. An
+  append changes `dataset_manifest.json`, so `lineage verify` of a run trained
+  before the append reports the dataset link as broken (the data changed).
+
+### Draft schema inference
+
+```bash
+python -m core_engine.data_pipeline.infer_schema sample.csv --out schema.draft.json \
+    [--target label] [--max-categories 20] [--max-rows 100000]
+```
+
+Writes a loadable draft `DatasetSchema` and `schema.draft.json.notes.json`
+listing every guess; it never overwrites either file. It infers dtype,
+nullability, the observed `min` / `max` for numerical columns, sorted categories
+for string / bool columns up to `--max-categories` distinct values (other string
+columns are left out), `id` for unique integer `id` / `*_id` columns and the
+target (`--target`, else a name such as `label` / `target`, else the last
+column). It never marks a column `sensitive`; names that look sensitive (sex,
+race, age, ...) are listed in the notes for review.
+
 ### Example: UCI Adult
 
 `examples/adult_schema.json` is a contract for the UCI Adult dataset.
@@ -171,6 +243,24 @@ python examples/ingest_dataset.py --csv data/adult/adult.csv \
 
 In PowerShell, use a backtick (`` ` ``) instead of `\` for line continuation, or
 write each command on one line.
+
+#### Adult results (pending)
+
+Real Adult results are **pending**: the download could not be run in the
+environment where this section was written (network blocked), and no numbers are
+reported here. To produce them locally (PowerShell, one command per line):
+
+```powershell
+python examples/download_adult.py --out data/adult --print-sha256
+# compare the printed hash with an independent source, then pin it:
+$env:ADULT_SHA256 = "<expected-sha256>"
+python examples/download_adult.py --out data/adult
+python examples/ingest_dataset.py --csv data/adult/adult.csv --schema examples/adult_schema.json --out data/adult_ingested
+python examples/verify_dataset.py data/adult_ingested
+python examples/train_from_dataset.py --dataset data/adult_ingested --runs-root artifacts/runs --epochs 10
+# the previous command prints the run directory
+python examples/build_evaluation_report.py --run-dir artifacts/runs/<run>
+```
 
 ## Training
 
@@ -477,7 +567,7 @@ times each step in a fresh subprocess, so peak memory is per step:
 
 | Step | What is measured |
 |---|---|
-| `ingest` | `ingest_csv` (chunked CSV -> validated Parquet + quality report + manifest) |
+| `ingest` | `ingest_csv` (chunked CSV -> validated Parquet + quality report + manifest, incl. duplicate/outlier profile) |
 | `validate` | `verify_dataset` (manifest/Parquet/schema hashes) |
 | `preprocess` | `StreamingStandardizer` fit + transform over all rows |
 | `predict` | `TabularPredictor.predict_proba` in batches of 65,536 rows |
@@ -512,7 +602,7 @@ Commit `9bd8b5b1bccb39df60548ccb192a4665ee43a90c`, Python 3.13.18, Linux-6.18.44
 | 100,000 | predict | 0.113 | 888,808 | 0.21 | 585.4 | 2.5 | n/a |
 | 100,000 | lineage_verify | 0.240 | 417,067 | 0.23 | 562.5 | 2.5 | n/a |
 | 100,000 | read_pyarrow | 0.023 | 4,363,587 | 0.08 | 89.4 | 2.7 | n/a |
-| 1,000,000 | ingest | 3.291 | 303,836 | 3.40 | 170.8 | 28.3 | 25.0 |
+| 1,000,000 | ingest | 1.473 | 678,914 | 1.47 | 180.0 | 28.3 | 25.0 |
 | 1,000,000 | validate | 0.057 | 17,555,671 | 0.20 | 68.6 | 25.0 | n/a |
 | 1,000,000 | preprocess | 0.474 | 2,110,180 | 0.47 | 601.8 | 25.0 | n/a |
 | 1,000,000 | predict | 0.224 | 4,465,158 | 0.69 | 613.6 | 25.0 | n/a |
@@ -524,7 +614,7 @@ Commit `9bd8b5b1bccb39df60548ccb192a4665ee43a90c`, Python 3.13.18, Linux-6.18.44
 | 5,000,000 | predict | 1.296 | 3,857,187 | 4.07 | 708.4 | 124.8 | n/a |
 | 5,000,000 | lineage_verify | 12.073 | 414,136 | 11.93 | 899.8 | 124.8 | n/a |
 | 5,000,000 | read_pyarrow | 0.502 | 9,954,270 | 1.97 | 614.2 | 145.6 | n/a |
-| 10,000,000 | ingest | 33.117 | 301,963 | 32.94 | 176.2 | 292.3 | 249.5 |
+| 10,000,000 | ingest | 16.069 | 622,333 | 16.11 | 287.9 | 292.3 | 249.5 |
 | 10,000,000 | validate | 0.569 | 17,565,889 | 0.61 | 69.4 | 249.5 | n/a |
 | 10,000,000 | preprocess | 4.965 | 2,013,911 | 4.87 | 827.2 | 249.5 | n/a |
 | 10,000,000 | predict | 2.189 | 4,567,280 | 7.61 | 816.0 | 249.5 | n/a |
@@ -533,13 +623,22 @@ Commit `9bd8b5b1bccb39df60548ccb192a4665ee43a90c`, Python 3.13.18, Linux-6.18.44
 
 Notes:
 
+- The 1M and 10M `ingest` rows were re-measured on 2026-12-03 after vectorizing
+  the quality checks (same machine type, base commit `337b3bb` plus the P2
+  changes, Python 3.13.18, median of 3). Measured back to back on that day, the
+  unmodified `337b3bb` code took 3.732 s (1M, 170.5 MiB) and 37.761 s (10M,
+  180.7 MiB). The new ingest also runs the report-only duplicate/outlier
+  profile, which reads the written Parquet once more and holds one 64-bit hash
+  per row plus one numerical column in memory (higher peak RSS at 10M). Other
+  rows are from the earlier commit above.
 - Single machine, synthetic data, one seed; numbers are indicative only.
 - All four sizes (100K, 1M, 5M, 10M rows) were measured. `read_pandas`
   was skipped: pandas is not a project dependency.
 - Peak RSS of `preprocess`, `predict` and `lineage_verify` includes about
   500 MiB for importing torch (RSS before the step is 510-540 MiB vs about 60 MiB for ingest).
-- Bottlenecks: `ingest` (~300K rows/s, one core) validates values in Python
-  (`process_batch` converts each column with `to_pylist`). `lineage_verify`
+- Bottlenecks: `ingest` (~620-680K rows/s, one core, previously ~300K rows/s
+  with per-value Python checks) is now dominated by CSV parsing, the numeric
+  regex check and Parquet writing. `lineage_verify`
   (~420K rows/s) computes one SHA-256 per record id in Python and keeps all
   ids in memory (1.2 GiB peak at 10M rows). `predict`, `preprocess` and
   `validate` scale linearly at millions of rows/s.
