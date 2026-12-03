@@ -50,36 +50,27 @@ Windows commands, API configuration and request format:
 ## Architecture
 
 ```mermaid
-flowchart TB
-    subgraph data["Data layer"]
+flowchart LR
+    subgraph offline["Offline: build and validate"]
         direction LR
-        src[("CSV / JSONL / Parquet")] --> ingest["Ingest<br/>schema contract, quality report"]
-        ingest --> ds[("Versioned dataset<br/>Parquet parts + manifest")]
+        src[("Source files")] --> ingest["Ingest and<br/>quality checks"]
+        ingest --> train["Training"]
+        train --> eval["Evaluation<br/>and trust bundles"]
+        eval --> gate{"Promotion<br/>gate"}
     end
 
-    subgraph ml["Model layer"]
+    gate --> store[("Verified artifacts<br/>SHA-256 manifests")]
+
+    subgraph online["Online: serve and monitor"]
         direction LR
-        train["Training<br/>logistic / tabular MLP"] --> run[("Run artifacts<br/>model, preprocessing, lineage")]
-        run --> eval["Evaluation report<br/>metrics, slices, fairness"]
-        run --> bundles["Trust bundles<br/>calibration, OOD, explanations"]
+        req["Request"] --> pred["Predict, calibrate,<br/>OOD check"]
+        pred --> trust["Trust decision"]
+        trust --> trace[("Prediction<br/>traces")]
+        trace --> mon["Drift and<br/>performance"]
+        fb["Feedback labels"] --> trace
     end
 
-    subgraph gov["Governance layer"]
-        direction LR
-        reg["Model registry<br/>append-only events"] --> gate{"Promotion gate"}
-    end
-
-    subgraph serve["Serving layer"]
-        direction LR
-        api["FastAPI service"] --> traces[("Prediction traces<br/>SQLite + Alembic")]
-        traces --> mon["Drift and performance<br/>monitoring"]
-    end
-
-    ds --> train
-    eval --> gate
-    run --> reg
-    gate -- "active model" --> api
-    bundles --> api
+    store --> pred
 ```
 
 | Package | Responsibility |
