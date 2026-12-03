@@ -374,8 +374,7 @@ Python 3.12, using CPU-only PyTorch and all extras.
   and rebuild record-based splits.
 - The pipeline does not impute missing values; nulls in non-nullable columns are
   rejected.
-- No license has been chosen yet.
 
 ## License
 
-No license has been chosen yet. All rights reserved by the author.
+Released under the MIT License. See [LICENSE](LICENSE).
