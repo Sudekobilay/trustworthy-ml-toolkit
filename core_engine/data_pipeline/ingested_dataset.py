@@ -15,6 +15,7 @@ import torch
 from torch.utils.data import IterableDataset
 
 from core_engine.data_pipeline.dataset import TensorBatch
+from core_engine.data_pipeline.group_splitting import GroupSplitter
 from core_engine.data_pipeline.ingest import SCHEMA_FILE, verify_dataset
 from core_engine.data_pipeline.schema import DatasetSchema
 from core_engine.data_pipeline.splitting import (
@@ -49,6 +50,10 @@ class IngestedParquetDataset(IterableDataset[TensorBatch]):
     one; otherwise the 0-based row position in the Parquet file (stable,
     because the file is hash-verified). ``sensitive`` columns are never
     model inputs. Target becomes 1.0 where it equals ``positive_label``.
+
+    ``group_column`` (optional, default ``None`` = record split unchanged)
+    switches to a group-based split: all rows sharing a value of that
+    column land in the same split (see ``group_splitting``).
     """
 
     def __init__(
@@ -57,6 +62,7 @@ class IngestedParquetDataset(IterableDataset[TensorBatch]):
         batch_size: int = 1024,
         split: SplitName | None = None,
         split_config: SplitConfig | None = None,
+        group_column: str | None = None,
     ) -> None:
         super().__init__()
         if isinstance(batch_size, bool) or not isinstance(batch_size, int):
@@ -76,6 +82,15 @@ class IngestedParquetDataset(IterableDataset[TensorBatch]):
         self.numerical_names, self.categorical_names = training_columns(self.schema)
         ids = [c for c in self.schema.id_columns if c.dtype == "int"]
         self.id_name = ids[0].name if len(ids) == 1 else None
+        self.group_column = group_column
+        self.group_splitter: GroupSplitter | None = None
+        if group_column is not None:
+            names = {c.name for c in self.schema.columns}
+            if group_column not in names:
+                raise ValueError(f"group_column {group_column!r} is not in the schema.")
+            if group_column == self.schema.target.name:
+                raise ValueError("group_column must not be the target.")
+            self.group_splitter = GroupSplitter(self.splitter.config)
         self.cardinalities = [
             len(c.categories or ()) for c in self.schema.categorical_features
         ]
@@ -96,6 +111,8 @@ class IngestedParquetDataset(IterableDataset[TensorBatch]):
         columns = [*self.numerical_names, *self.categorical_names, target_name]
         if self.id_name is not None:
             columns.append(self.id_name)
+        if self.group_column is not None and self.group_column not in columns:
+            columns.append(self.group_column)
         offset = 0
         with pq.ParquetFile(self.parquet_path) as parquet_file:
             for batch in parquet_file.iter_batches(
@@ -134,12 +151,11 @@ class IngestedParquetDataset(IterableDataset[TensorBatch]):
                 )
 
                 if self.split is not None:
-                    mask = np.array(
-                        [
-                            self.splitter.assign(int(r)) == self.split
-                            for r in record_ids.tolist()
-                        ],
-                        dtype=bool,
+                    mask = self._split_mask(
+                        record_ids,
+                        None
+                        if self.group_column is None
+                        else arrays[self.group_column].tolist(),
                     )
                     if not mask.any():
                         continue
@@ -154,3 +170,54 @@ class IngestedParquetDataset(IterableDataset[TensorBatch]):
                     categorical=torch.from_numpy(np.ascontiguousarray(categorical)),
                     target=torch.from_numpy(targets),
                 )
+
+    def _split_mask(self, record_ids: np.ndarray, groups: list | None) -> np.ndarray:
+        if self.group_splitter is not None:
+            assert groups is not None
+            assigned = self.group_splitter.assign_many(groups)
+            return np.array([a == self.split for a in assigned], dtype=bool)
+        return np.array(
+            [self.splitter.assign(int(r)) == self.split for r in record_ids.tolist()],
+            dtype=bool,
+        )
+
+    def column_values(self, name: str) -> list:
+        """Values of any schema column for this split, in iteration order.
+
+        Used for analysis columns that are never model inputs (e.g. a
+        ``sensitive`` column for fairness reports). Missing values are kept
+        as ``None``.
+        """
+        if name not in {c.name for c in self.schema.columns}:
+            raise ValueError(f"Column {name!r} is not in the schema.")
+        columns = [name]
+        if self.id_name is not None and self.id_name != name:
+            columns.append(self.id_name)
+        if self.group_column is not None and self.group_column not in columns:
+            columns.append(self.group_column)
+        values: list = []
+        offset = 0
+        with pq.ParquetFile(self.parquet_path) as parquet_file:
+            for batch in parquet_file.iter_batches(
+                batch_size=self.batch_size, columns=columns, use_threads=False
+            ):
+                rows = batch.num_rows
+                column = batch.column(name).to_pylist()
+                if self.id_name is not None:
+                    record_ids = np.asarray(
+                        batch.column(self.id_name).to_pylist(), dtype=np.int64
+                    )
+                else:
+                    record_ids = np.arange(offset, offset + rows, dtype=np.int64)
+                offset += rows
+                if self.split is None:
+                    values.extend(column)
+                    continue
+                groups = (
+                    None
+                    if self.group_column is None
+                    else batch.column(self.group_column).to_pylist()
+                )
+                mask = self._split_mask(record_ids, groups)
+                values.extend(v for v, keep in zip(column, mask, strict=True) if keep)
+        return values

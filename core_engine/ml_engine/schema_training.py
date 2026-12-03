@@ -19,6 +19,7 @@ from pathlib import Path
 
 import torch
 
+from core_engine.data_pipeline.group_splitting import GROUP_SPLIT_ALGORITHM
 from core_engine.data_pipeline.ingested_dataset import IngestedParquetDataset
 from core_engine.data_pipeline.splitting import SplitConfig
 from core_engine.features.prepared_batches import prepared_batches
@@ -56,11 +57,13 @@ def train_from_dataset(
     runs_root: str | Path,
     config: TrainingConfig | None = None,
     split_config: SplitConfig | None = None,
+    group_column: str | None = None,
 ) -> Path:
     """Train on the ``train`` split, select by validation loss, save the run.
 
     Returns the new run directory (created under ``runs_root``). The test
-    split is never read.
+    split is never read. ``group_column`` (default ``None``) enables the
+    group-based split; it is then recorded as ``split_group_column``.
     """
     config = config or TrainingConfig()
     split_config = split_config or SplitConfig(seed=config.seed)
@@ -72,6 +75,7 @@ def train_from_dataset(
             batch_size=config.batch_size,
             split=split,  # type: ignore[arg-type]
             split_config=split_config,
+            group_column=group_column,
         )
 
     training, validation = dataset("train"), dataset("validation")
@@ -171,6 +175,9 @@ def train_from_dataset(
             "environment": environment_info(),
             "test_evaluated": False,
         }
+        if group_column is not None:
+            report["split_group_column"] = group_column
+            report["split_algorithm"] = GROUP_SPLIT_ALGORITHM
         _write_json(run_directory / "report.json", report)
         _write_json(
             run_directory / "integrity_manifest.json",

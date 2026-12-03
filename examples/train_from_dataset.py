@@ -25,6 +25,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--batch-size", type=int, default=1024)
     parser.add_argument("--learning-rate", type=float, default=0.001)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--group-column",
+        default=None,
+        help="Optional: split by this column so no group spans splits.",
+    )
     args = parser.parse_args(argv)
 
     run_directory = train_from_dataset(
@@ -36,6 +41,7 @@ def main(argv: list[str] | None = None) -> int:
             learning_rate=args.learning_rate,
             batch_size=args.batch_size,
         ),
+        group_column=args.group_column,
     )
     print(f"Run directory: {run_directory}")
     return 0
