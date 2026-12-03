@@ -15,33 +15,19 @@ from pathlib import Path
 
 import numpy as np
 
-from core_engine.data_pipeline.dataset import SyntheticParquetDataset
-from core_engine.data_pipeline.ingested_dataset import IngestedParquetDataset
-from core_engine.data_pipeline.splitting import SplitConfig
 from core_engine.ml_engine.artifacts import load_verified_artifacts
 from core_engine.ml_engine.registry import manifest_sha256
 from core_engine.ml_engine.robustness import run_robustness, torch_predictor
-from core_engine.security.integrity import IntegrityError, sha256_file
+from core_engine.ml_engine.run_outputs import split_dataset
 
 REPORT_NAME = "robustness_report.json"
 
 
 def _split_arrays(report: dict, split: str):
-    data_path = Path(report["data_path"]).resolve()
-    expected = report["preprocessing_provenance"]["source"]["sha256"]
-    if sha256_file(data_path) != expected:
-        raise IntegrityError("Data file does not match the model's training source.")
-    split_config = SplitConfig(**report["split_config"])
-    if "dataset_schema" in report:
-        dataset = IngestedParquetDataset(
-            data_path.parent, split=split, split_config=split_config
-        )
-    else:
-        dataset = SyntheticParquetDataset(
-            data_path, split=split, split_config=split_config
-        )
+    # Same split as training: verifies the data hash and honours a group
+    # split (split_group_column) for schema runs.
     numerical, categorical, targets = [], [], []
-    for batch in dataset:
+    for batch in split_dataset(report, split):
         numerical.append(batch["numerical"].numpy().astype(np.float64))
         categorical.append(batch["categorical"].numpy().astype(np.int64))
         targets.append(batch["target"].numpy().reshape(-1).astype(np.int64))

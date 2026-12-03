@@ -131,6 +131,22 @@ python examples/build_evaluation_report.py --run-dir artifacts/runs/<run>
 Remove-Item Env:ADULT_SHA256
 ```
 
+## Missing values and imputation
+
+Ingest quality checks are unchanged: nulls in non-nullable columns are still
+rejected, so training data is complete. Schema-based training fits an
+imputation record on the train split only and stores it in `report.json`
+(`imputation`, covered by the integrity manifest):
+
+- numerical: train median
+- categorical: an explicit unknown category when the schema has one
+  (`__missing__`, `?`, `unknown`, case-insensitive; Adult has `?` for
+  `workclass`, `occupation`, `native_country`), otherwise the most frequent
+  train category (`strategy: most_frequent`)
+
+The API uses it for `null` request fields (see [API](api.md#request-format)).
+Runs trained before this record existed keep rejecting `null`.
+
 ## Data lineage
 
 Every training run (`train_from_dataset` and `examples/train_tabular.py`)

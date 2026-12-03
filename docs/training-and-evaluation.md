@@ -21,8 +21,9 @@ python examples/train_from_dataset.py --dataset data/adult_ingested \
 Other options: `--batch-size`, `--learning-rate`, `--seed`. With `--group-column`
 the data is split by that column so that no group spans train, validation and test.
 The `DatasetSchema`, its SHA-256 and the split group column are bound into the run's
-`report.json`, which `integrity_manifest.json` covers. The command prints the run
-directory.
+`report.json`, which `integrity_manifest.json` covers, together with the
+train-split imputation record (`imputation`, see [data](data.md#missing-values-and-imputation)).
+The command prints the run directory.
 
 ## Evaluation report
 
@@ -109,7 +110,17 @@ overwritten. They do not change the served model.
 | `drift_report.py` | Offline drift report from a trace database |
 
 For synthetic runs, `category_id` serves as the group column; it is not a
-demographic attribute and is used only for demonstration.
+demographic attribute and is used only for demonstration. For schema runs
+`fairness_report.py` uses the first `sensitive` column (or `--group-column`).
+
+All scripts read splits through `run_outputs.split_dataset` / `split_outputs`,
+so a run trained with `--group-column` is evaluated on the same group split
+(including `robustness_report.py`, `fairness_report.py`, `build_bound_ood.py`,
+`build_explanation_background.py` and `build_drift_reference.py`).
+`build_explanation_background.py` writes a format-2 bundle with every
+categorical column for schema runs (needed for `/explain` on Adult);
+`build_drift_reference.py` records the calibration bundle hash and the
+dataset/split hashes.
 
 ## Registry and promotion gate
 
@@ -127,4 +138,7 @@ python examples/model_registry.py list
 `promote` is gated by the model's evaluation report: `--min-roc-auc` (default 0.7),
 `--max-ece` (default 0.1), optional `--max-fairness-gap`, checked on `--gate-split`
 (default `test`). A failed gate blocks promotion unless `--override-reason` is
-given; the reason is recorded in the registry event.
+given; the reason is recorded in the registry event. The script uses the
+library path: `ModelRegistry(path).promote(sha, gate=PromotionGate(...))`.
+`promote()` without a gate (and without `promotion_gate=` on the registry) stays
+ungated.

@@ -52,7 +52,7 @@ Commit `9bd8b5b1bccb39df60548ccb192a4665ee43a90c`, Python 3.13.18, Linux-6.18.44
 | 1,000,000 | predict | 0.224 | 4,465,158 | 0.69 | 613.6 | 25.0 | n/a |
 | 1,000,000 | lineage_verify | 2.357 | 424,273 | 2.34 | 623.0 | 25.0 | n/a |
 | 1,000,000 | read_pyarrow | 0.084 | 11,895,482 | 0.34 | 187.6 | 28.3 | n/a |
-| 5,000,000 | ingest | 18.102 | 276,210 | 18.05 | 175.9 | 145.6 | 124.8 |
+| 5,000,000 | ingest | 6.073 | 823,279 | 6.12 | 214.3 | 145.6 | 124.8 |
 | 5,000,000 | validate | 0.243 | 20,576,842 | 0.36 | 68.8 | 124.8 | n/a |
 | 5,000,000 | preprocess | 2.448 | 2,042,370 | 2.41 | 702.0 | 124.8 | n/a |
 | 5,000,000 | predict | 1.296 | 3,857,187 | 4.07 | 708.4 | 124.8 | n/a |
@@ -75,12 +75,18 @@ Notes:
   profile, which reads the written Parquet once more and holds one 64-bit hash
   per row plus one numerical column in memory (higher peak RSS at 10M). Other
   rows are from the earlier commit above.
+- The 5M `ingest` row was re-measured on 2026-12-03 with
+  `python -m benchmarks.run --rows 5000000 --steps ingest --repeats 3 --seed 0`
+  (4 vCPU Linux VM, 15 GiB RAM, no swap, Python 3.13.18, pyarrow 26.0.1,
+  commit `267fd5d`, ingest code unchanged by later commits; runs 5.79 /
+  6.26 / 6.07 s, median shown). The old 18.1 s value predates the vectorized
+  quality checks.
 - Single machine, synthetic data, one seed; numbers are indicative only.
 - All four sizes (100K, 1M, 5M, 10M rows) were measured. `read_pandas`
   was skipped: pandas is not a project dependency.
 - Peak RSS of `preprocess`, `predict` and `lineage_verify` includes about
   500 MiB for importing torch (RSS before the step is 510-540 MiB vs about 60 MiB for ingest).
-- Bottlenecks: `ingest` (~620-680K rows/s, one core, previously ~300K rows/s
+- Bottlenecks: `ingest` (~620-820K rows/s, one core, previously ~300K rows/s
   with per-value Python checks) is now dominated by CSV parsing, the numeric
   regex check and Parquet writing. `lineage_verify`
   (~420K rows/s) computes one SHA-256 per record id in Python and keeps all

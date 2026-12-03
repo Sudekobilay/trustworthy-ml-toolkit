@@ -94,8 +94,8 @@ flowchart LR
 ## Known limitations
 
 - Rate limiting is per process; run one worker per container.
-- `/explain` is not available for the Adult model (several categorical features).
-- No missing-value imputation; nulls in non-nullable columns are rejected.
+- `/explain` for Adult-sized models (>10 features) is a seeded sampled estimate.
+- Imputation covers `null` request fields of new runs only; training data must be complete.
 - Full list: [development](docs/development.md#known-limitations).
 
 ## License

@@ -10,6 +10,7 @@ import torch
 from numpy.typing import NDArray
 
 from core_engine.ml_engine.artifacts import load_verified_artifacts
+from core_engine.ml_engine.imputation import validate_imputation
 from core_engine.ml_engine.lineage import lineage_summary
 
 
@@ -31,6 +32,11 @@ class TabularPredictor:
         self._feature_names = tuple(artifacts.report["feature_names"])
         # Şemayla eğitilmiş modellerde girdi sözleşmesi; eski modellerde None.
         self.schema = artifacts.schema
+        # Training-time imputation values; None for runs without the record
+        # (missing request values are then rejected, as before).
+        self.imputation = validate_imputation(
+            artifacts.report.get("imputation"), artifacts.schema
+        )
         # Veri soy kaydı özeti; eski modellerde None.
         self.lineage = lineage_summary(artifacts.report)
         self._model_type = artifacts.report["model_type"]

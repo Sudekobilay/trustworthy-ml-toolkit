@@ -38,6 +38,19 @@ values; unknown categories, out-of-range numbers and missing or extra fields
 ```
 
 `/what-if` takes `{"record": {...}, "feature": "education", "values": ["Masters"]}`.
+`GET /model/schema` lists the accepted fields (type, range, categories,
+whether `null` is accepted). OpenAPI (`/docs`) shows both request body shapes
+for `/predict`, `/what-if` and `/explain`; validation still follows the loaded
+model, with the same 422 errors and the 1 MB body limit.
+
+**Missing values.** Runs trained with the current version store a training-time
+imputation record (see [data](data.md#missing-values-and-imputation)). For them a
+feature may be sent as `null`: it is replaced by the train median (numerical) or
+the unknown/most frequent category (categorical), the same way in `/predict`,
+`/what-if` and `/explain`. The response lists the imputed feature names
+(`imputed_features`), and a record with more than `ML_IMPUTATION_MAX_RELIABLE`
+(default 0) imputed features is downgraded from `reliable` to `uncertain`. Older
+runs keep rejecting `null` with 422; an absent field is always 422.
 Models trained on synthetic data keep the `feature_1` / `feature_2` / `category_id`
 format.
 
@@ -49,7 +62,8 @@ format.
 4. The OOD detector scores the input and flags it if it is out of distribution.
 5. A trust decision is made: `human_review` if the input is out of distribution,
    otherwise `reliable`, `uncertain` or `abstain` depending on how far the
-   probability is from 0.5.
+   probability is from 0.5; `reliable` becomes `uncertain` when too many
+   features were imputed.
 6. The trace, OOD result and trust decision are saved in a single transaction.
 
 ## API endpoints
@@ -58,22 +72,33 @@ format.
 |---|---|---|---|
 | GET | `/health/live` | none | Liveness |
 | GET | `/health/ready` | none | Readiness (503 until the model is loaded) |
-| GET | `/model/info` | none | Loaded model metadata |
+| GET | `/model/info` | none | Loaded model metadata and `capabilities` flags (`explain_available`, `explain_method`, `what_if_available`, `calibration`, `ood`, `imputation`, `evaluation_report`, `drift_reference`, `registry`) |
+| GET | `/model/schema` | none | Input fields of the loaded model (legacy fixed format or dataset schema, with imputation values) |
 | POST | `/predict` | `X-Predict-Key`, rate limited | Probabilities, OOD flag and trust decision for 1-128 records; every request is traced |
 | POST | `/what-if` | `X-Predict-Key`, rate limited | Change one feature to 1-32 values and see how the probability moves; not stored |
-| POST | `/explain` | `X-Predict-Key`, rate limited | Exact Shapley values for 1-8 records (needs `ML_EXPLAIN_DIR`) |
+| POST | `/explain` | `X-Predict-Key`, rate limited | Shapley values over the original features for 1-8 records (needs `ML_EXPLAIN_DIR`); exact up to 10 features, otherwise a seeded permutation estimate. `method` and `permutations` in the response say which |
 | POST | `/feedback` | `X-Feedback-Key` | Attach the true label to a stored prediction record; the first label is final (409 on conflict, 404 if the record is unknown) |
-| GET | `/predictions` | `X-Trace-Read-Key` | Paginated stored predictions, newest first (`limit` 1-100) |
+| GET | `/predictions` | `X-Trace-Read-Key` | Paginated stored predictions, newest first (`limit` 1-100, `offset`); filters `decision` (trust status of any record), `model_sha256`, `artifact_id`, `since` / `until` (ISO time with zone; since inclusive, until exclusive); `total` counts matches |
 | GET | `/predictions/{request_id}` | `X-Trace-Read-Key` | One stored trace, including model hash and trust decision |
 | GET | `/model/report` | `X-Trace-Read-Key` | Evaluation report of the loaded model (needs `ML_REPORT_DIR`) |
 | GET | `/registry` | `X-Trace-Read-Key` | Registered models and the active one (needs `ML_REGISTRY_PATH`) |
+| GET | `/registry/models` | `X-Trace-Read-Key` | Paginated registry entries, newest registration first (`limit` 1-100, `offset`, `status`) |
+| GET | `/registry/models/{model_sha256}` | `X-Trace-Read-Key` | One registry entry with its events (no local paths) |
+| GET | `/runs` | `X-Trace-Read-Key` | Paginated training runs in the runs folder (`ML_RUNS_ROOT`), newest first |
+| GET | `/runs/{run_id}` | `X-Trace-Read-Key` | One run: training metrics and history, integrity check, and when available the evaluation report summary, fairness and calibration |
 | GET | `/monitoring/drift` | `X-Trace-Read-Key` | PSI of the last `last` (default 500) predictions against the drift reference; `reliable: false` below 100 records |
 | GET | `/monitoring/performance` | `X-Trace-Read-Key` | Accuracy, Brier and ECE on labeled records of the served model; `reliable: false` below 100 labeled records |
 
 If the key for an endpoint is not configured, the endpoint returns 503; a missing
 or wrong key returns 401; an exceeded rate limit returns 429 with `Retry-After`.
-Monitoring only uses predictions from the served model with the same calibration
-setting. What-if results show how the model behaves; they do not prove that the
+Monitoring only uses predictions from the served model with the same calibration;
+drift references built with this version store the calibration bundle hash
+(`calibration_sha256`) and dataset/split hashes, and `/monitoring/drift` then
+separates traces by that hash (`separated_by: calibration_sha256`). Older
+references fall back to the calibrated flag (`separated_by: calibrated_flag`).
+`/runs/{run_id}` finds evaluation reports of other runs at
+`<parent of ML_REPORT_DIR>/<run_id>/evaluation_report.json`; responses never
+contain local file paths. What-if results show how the model behaves; they do not prove that the
 change would have that effect in the real world.
 
 ## Configuration
@@ -98,6 +123,9 @@ change would have that effect in the real world.
 | `ML_STORE_INPUTS` | `false` | Store raw input records (`true` / `false` / `1` / `0`) |
 | `ML_INPUT_RETENTION_DAYS` | unset | Retention period for stored inputs (positive integer), reported by `/monitoring/performance`; deletion is done by the purge script |
 | `ML_LOG_LEVEL` | `INFO` | Log level |
+| `ML_CORS_ORIGINS` | unset (no CORS middleware) | Comma-separated exact origins for a browser UI, e.g. `http://localhost:5173`; wildcards and paths are rejected; credentials are not allowed (keys go in headers) |
+| `ML_RUNS_ROOT` | parent of `ML_RUN_DIR` | Folder listed by `/runs` |
+| `ML_IMPUTATION_MAX_RELIABLE` | `0` | Imputed features a record may have and still be `reliable` |
 
 Invalid values stop the service at startup. Every optional bundle, report and
 reference is bound to the model; if one belongs to another model, the service

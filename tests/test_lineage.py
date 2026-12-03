@@ -205,6 +205,7 @@ def test_old_model_info_unchanged(
     assert set(info) == {
         "artifact_id", "model_type", "numerical_features",
         "categorical_cardinalities", "parameter_count", "output", "calibrated",
+        "capabilities",
     }
 
 

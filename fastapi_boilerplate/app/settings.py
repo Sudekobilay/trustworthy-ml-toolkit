@@ -12,6 +12,35 @@ from pathlib import Path
 from fastapi_boilerplate.app.logging_setup import parse_log_level
 
 
+def parse_cors_origins(value: str | None) -> tuple[str, ...]:
+    """ML_CORS_ORIGINS: comma-separated exact origins; empty = CORS off.
+
+    Wildcards and paths are rejected (fail closed), e.g. ``*`` or
+    ``https://*.example.com`` or ``https://a.example/app``.
+    """
+    origins: list[str] = []
+    for item in (value or "").split(","):
+        origin = item.strip().rstrip("/")
+        if not origin:
+            continue
+        scheme, sep, rest = origin.partition("://")
+        if (
+            "*" in origin
+            or not sep
+            or scheme not in ("http", "https")
+            or not rest
+            or "/" in rest
+            or any(ch.isspace() for ch in origin)
+        ):
+            raise ValueError(
+                "ML_CORS_ORIGINS must list exact http(s) origins "
+                "(no wildcard, no path)."
+            )
+        if origin not in origins:
+            origins.append(origin)
+    return tuple(origins)
+
+
 @dataclass(frozen=True)
 class AppSettings:
     """Uygulama açılırken okunup doğrulanan ayarlar."""
@@ -30,6 +59,11 @@ class AppSettings:
     reliable_margin: float = 0.30
     store_inputs: bool = False
     input_retention_days: int | None = None
+    cors_origins: tuple[str, ...] = ()
+    # Folder listed by GET /runs; default: the parent of ML_RUN_DIR.
+    runs_root: Path | None = None
+    # A record keeps "reliable" only if at most this many features were imputed.
+    imputation_max_reliable: int = 0
 
     @classmethod
     def from_env(
@@ -121,10 +155,21 @@ class AppSettings:
                 )
             retention_days = int(retention_text)
 
+        imputation_text = env.get("ML_IMPUTATION_MAX_RELIABLE", "").strip() or "0"
+        if not imputation_text.isdigit():
+            raise ValueError(
+                "ML_IMPUTATION_MAX_RELIABLE must be a non-negative integer."
+            )
+        runs_root = env.get("ML_RUNS_ROOT", "").strip()
+        resolved_run = Path(run_directory).resolve()
+
         return cls(
+            cors_origins=parse_cors_origins(env.get("ML_CORS_ORIGINS")),
+            runs_root=Path(runs_root).resolve() if runs_root else resolved_run.parent,
+            imputation_max_reliable=int(imputation_text),
             store_inputs=store_inputs,
             input_retention_days=retention_days,
-            run_directory=Path(run_directory).resolve(),
+            run_directory=resolved_run,
             trace_database=Path(trace_database).resolve(),
             prediction_limit=limit,
             prediction_window_seconds=window,

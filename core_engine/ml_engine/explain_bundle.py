@@ -32,6 +32,9 @@ class LoadedBackground:
     feature_names: tuple[str, ...]
     category_name: str
     bundle_sha256: str
+    # All categorical columns (m, k); format 1 bundles have k = 1.
+    categorical: NDArray[np.int64] | None = None
+    category_names: tuple[str, ...] = ()
 
 
 def _read_json(path: Path) -> object:
@@ -65,7 +68,8 @@ def load_bound_background(
     if not isinstance(record, dict) or not isinstance(report, dict):
         raise ValueError("Arka plan kaydı ve model raporu nesne olmalıdır.")
 
-    if record.get("format_version") != 1 or record.get("test_evaluated") is not False:
+    version = record.get("format_version")
+    if version not in (1, 2) or record.get("test_evaluated") is not False:
         raise ValueError("Desteklenmeyen arka plan paketi.")
 
     selection = record.get("selection")
@@ -86,12 +90,30 @@ def load_bound_background(
     if feature_names != report.get("feature_names"):
         raise ValueError("Arka plan ve model özellik sırası eşleşmiyor.")
 
-    category_name = record.get("category_name")
-    if not isinstance(category_name, str) or not category_name:
-        raise ValueError("Kategori adı geçersiz.")
-
     numerical = np.asarray(record.get("numerical"), dtype=np.float64)
-    categories = np.asarray(record.get("categories"))
+    if version == 1:
+        category_name = record.get("category_name")
+        if not isinstance(category_name, str) or not category_name:
+            raise ValueError("Kategori adı geçersiz.")
+        category_names = [category_name]
+        categories = np.asarray(record.get("categories"))
+        if categories.shape != (numerical.shape[0],):
+            raise ValueError("Arka plan kategori verisi geçersiz.")
+        categorical = categories.reshape(-1, 1)
+    else:
+        # Format 2: several categorical columns, one per original feature.
+        category_names = record.get("category_names")
+        if (
+            not isinstance(category_names, list)
+            or not category_names
+            or any(not isinstance(n, str) or not n for n in category_names)
+            or len(set(category_names)) != len(category_names)
+        ):
+            raise ValueError("Kategori adları geçersiz.")
+        expected = report.get("categorical_feature_names")
+        if expected is not None and category_names != expected:
+            raise ValueError("Arka plan ve model kategori sırası eşleşmiyor.")
+        categorical = np.asarray(record.get("categorical"))
 
     if (
         numerical.ndim != 2
@@ -102,16 +124,19 @@ def load_bound_background(
         raise ValueError("Arka plan sayısal verisi geçersiz.")
 
     if (
-        categories.shape != (numerical.shape[0],)
-        or categories.dtype.kind not in "iu"
-        or (categories < 0).any()
+        categorical.shape != (numerical.shape[0], len(category_names))
+        or categorical.dtype.kind not in "iu"
+        or (categorical < 0).any()
     ):
         raise ValueError("Arka plan kategori verisi geçersiz.")
 
+    categorical = categorical.astype(np.int64)
     return LoadedBackground(
         numerical=numerical,
-        categories=categories.astype(np.int64),
+        categories=categorical[:, 0].copy(),
         feature_names=tuple(feature_names),
-        category_name=category_name,
+        category_name=category_names[0],
         bundle_sha256=hashlib.sha256(manifest_bytes).hexdigest(),
+        categorical=categorical,
+        category_names=tuple(category_names),
     )

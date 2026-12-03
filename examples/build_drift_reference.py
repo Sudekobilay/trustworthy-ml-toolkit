@@ -9,7 +9,8 @@ Ornek:
 saklaniyorsa (ML_STORE_INPUTS) ozellik bazli PSI raporlar.
 
 Sunucu kalibrasyonla calisiyorsa referans da kalibrasyonla uretilmelidir;
-API yalnizca ayni kalibrasyon durumundaki kayitlari karsilastirir.
+API yalnizca ayni kalibrasyon paketine (calibration_sha256) ait kayitlari
+karsilastirir; referans veri soyu (dataset/split hash) de kaydedilir.
 Cikti: artifacts/drift/<run>/drift_reference.json (var olanin uzerine yazilmaz).
 """
 
@@ -21,26 +22,22 @@ from pathlib import Path
 import numpy as np
 from drift_report import _reference
 
-from core_engine.data_pipeline.dataset import SyntheticParquetDataset
-from core_engine.data_pipeline.splitting import SplitConfig
 from core_engine.ml_engine.artifacts import load_verified_artifacts
 from core_engine.ml_engine.calibration_bundle import (
     calibrate_probabilities,
     load_bound_calibration,
 )
 from core_engine.ml_engine.drift_reference import build_reference, write_reference
+from core_engine.ml_engine.lineage import read_run_lineage_summary
 from core_engine.ml_engine.registry import manifest_sha256
+from core_engine.ml_engine.run_outputs import split_dataset
 from core_engine.security.ood_bundle import load_bound_ood
 
 
 def _feature_values(run_dir: Path, feature_names: tuple[str, ...]) -> dict[str, list[float]]:
     """Validation bolumunun ham sayisal ozellik degerleri (OOD ile ayni girdi)."""
     report = load_verified_artifacts(run_dir).report
-    dataset = SyntheticParquetDataset(
-        Path(report["data_path"]).resolve(),
-        split="validation",
-        split_config=SplitConfig(**report["split_config"]),
-    )
+    dataset = split_dataset(report, "validation")
     values: dict[str, list[float]] = {name: [] for name in feature_names}
     for batch in dataset:
         numerical = batch["numerical"].numpy()
@@ -62,11 +59,13 @@ def main() -> None:
     ood_dir = args.ood_dir.resolve()
     probabilities, scores, flags = _reference(run_dir, ood_dir)
     calibrated = args.calibration_dir is not None
+    calibration_sha256 = None
     if calibrated:
         calibration = load_bound_calibration(args.calibration_dir.resolve(), run_dir)
         probabilities = calibrate_probabilities(
             calibration.scaler, np.asarray(probabilities)
         ).tolist()
+        calibration_sha256 = calibration.bundle_sha256
 
     ood_bundle = load_bound_ood(ood_dir, run_dir)
     payload = build_reference(
@@ -81,6 +80,8 @@ def main() -> None:
             if args.with_features
             else None
         ),
+        calibration_sha256=calibration_sha256,
+        lineage=read_run_lineage_summary(run_dir),
     )
     path = write_reference(args.out_root / run_dir.name, payload)
     print(f"YAZILDI: {path}")

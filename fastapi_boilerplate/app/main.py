@@ -10,11 +10,15 @@ import os
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
+from typing import Literal
 from uuid import UUID, uuid4
 
 import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -30,10 +34,15 @@ from core_engine.ml_engine.calibration_bundle import (
 from core_engine.ml_engine.drift import psi_from_bins, psi_level
 from core_engine.ml_engine.drift_reference import load_reference
 from core_engine.ml_engine.evaluation_report import load_report
-from core_engine.ml_engine.explain import explain_tabular
+from core_engine.ml_engine.explain import (
+    EXACT_METHOD,
+    SAMPLED_METHOD,
+    explain_record,
+)
 from core_engine.ml_engine.explain_bundle import load_bound_background
 from core_engine.ml_engine.prediction import TabularPredictor
 from core_engine.ml_engine.registry import ModelRegistry, RegistryError
+from core_engine.ml_engine.shapley import MAX_FEATURES
 from core_engine.ml_engine.what_if import what_if
 from core_engine.security.ood_bundle import load_bound_ood
 from core_engine.security.rate_limit import SlidingWindowLimiter
@@ -60,6 +69,7 @@ from fastapi_boilerplate.app.schemas import (
     ExplanationResponse,
     FeedbackRequest,
     FeedbackResponse,
+    ModelCapabilities,
     ModelInfoResponse,
     OODResponse,
     PredictionRequest,
@@ -74,7 +84,8 @@ from fastapi_boilerplate.app.schemas import (
     WhatIfRequest,
     WhatIfResponse,
 )
-from fastapi_boilerplate.app.settings import AppSettings
+from fastapi_boilerplate.app.settings import AppSettings, parse_cors_origins
+from fastapi_boilerplate.app.views import register_read_views
 
 DRIFT_MIN_RECORDS = 100
 PERFORMANCE_MIN_RECORDS = 100
@@ -115,6 +126,21 @@ async def _json_body(request: Request) -> object:
             [{"type": "json_invalid", "loc": ("body", 0),
               "msg": "JSON decode error", "input": {}}]
         ) from None
+
+
+def _apply_imputation(
+    statuses: list[str],
+    imputed: list[list[str]] | None,
+    max_reliable: int,
+) -> list[str]:
+    """Downgrade "reliable" to "uncertain" when more than ``max_reliable``
+    features of a record were imputed. Other decisions are unchanged."""
+    if imputed is None:
+        return statuses
+    return [
+        "uncertain" if status == "reliable" and len(names) > max_reliable else status
+        for status, names in zip(statuses, imputed, strict=True)
+    ]
 
 
 def create_app() -> FastAPI:
@@ -203,7 +229,20 @@ def create_app() -> FastAPI:
         app.state.predictor = predictor
         # Şemalı modelde istek alanları şemadan; eski modelde sabit biçim.
         schema = getattr(predictor, "schema", None)
-        app.state.contract = SchemaContract(schema) if schema is not None else None
+        app.state.contract = (
+            SchemaContract(schema, getattr(predictor, "imputation", None))
+            if schema is not None
+            else None
+        )
+        app.state.imputation_max_reliable = settings.imputation_max_reliable
+        app.state.runs_root = settings.runs_root
+        # Evaluation reports of other runs: <reports root>/<run_id>/ (the
+        # layout written by examples/build_evaluation_report.py).
+        app.state.report_root = (
+            settings.report_directory.parent
+            if settings.report_directory is not None
+            else None
+        )
         app.state.ood_bundle = ood_bundle
         app.state.explain_background = background
         app.state.calibration = calibration
@@ -250,6 +289,9 @@ def create_app() -> FastAPI:
     app.state.prediction_limiter = None
     app.state.store_inputs = False
     app.state.input_retention_days = None
+    app.state.imputation_max_reliable = 0
+    app.state.runs_root = None
+    app.state.report_root = None
 
     def enforce_prediction_limit(
         access: None = Depends(require_prediction_access),
@@ -373,7 +415,37 @@ def create_app() -> FastAPI:
         lineage = getattr(predictor, "lineage", None)
         if lineage is not None:
             info["lineage"] = lineage
+        info["capabilities"] = _capabilities()
         return ModelInfoResponse(artifact_id=app.state.artifact_id, **info)
+
+    def _capabilities() -> ModelCapabilities:
+        background = app.state.explain_background
+        contract = app.state.contract
+        explain_available = background is not None and (
+            contract is None
+            or (
+                list(background.feature_names) == contract.numerical_names
+                and list(background.category_names or (background.category_name,))
+                == contract.categorical_names
+            )
+        )
+        method = None
+        if explain_available:
+            players = len(background.feature_names) + len(
+                background.category_names or (background.category_name,)
+            )
+            method = EXACT_METHOD if players <= MAX_FEATURES else SAMPLED_METHOD
+        return ModelCapabilities(
+            explain_available=explain_available,
+            explain_method=method,
+            what_if_available=True,
+            calibration=app.state.calibration is not None,
+            ood=app.state.ood_bundle is not None,
+            imputation=contract is not None and contract.imputation is not None,
+            evaluation_report=app.state.evaluation_report is not None,
+            drift_reference=app.state.drift_reference is not None,
+            registry=app.state.registry_path is not None,
+        )
 
     @app.post(
         "/predict",
@@ -412,6 +484,7 @@ def create_app() -> FastAPI:
                 }
                 for record in payload.records
             ]
+            imputed: list[list[str]] | None = None
         else:
             schema_payload = parse_model(SchemaPredictionRequest, body)
             encoded = contract.encode_records(schema_payload.records)
@@ -419,6 +492,7 @@ def create_app() -> FastAPI:
             numerical = encoded.numerical
             categorical = encoded.categorical
             stored_inputs = encoded.stored
+            imputed = encoded.imputed if contract.imputation is not None else None
 
         predictor = app.state.predictor
         store = app.state.trace_store
@@ -487,10 +561,14 @@ def create_app() -> FastAPI:
         trust = TrustResponse(
             abstain_margin=app.state.trust_policy.abstain_margin,
             reliable_margin=app.state.trust_policy.reliable_margin,
-            statuses=[
-                app.state.trust_policy.decide(float(p), bool(f)).value
-                for p, f in zip(probabilities.tolist(), flagged, strict=True)
-            ],
+            statuses=_apply_imputation(
+                [
+                    app.state.trust_policy.decide(float(p), bool(f)).value
+                    for p, f in zip(probabilities.tolist(), flagged, strict=True)
+                ],
+                imputed,
+                app.state.imputation_max_reliable,
+            ),
         )
 
         response = PredictionResponse(
@@ -500,6 +578,7 @@ def create_app() -> FastAPI:
             calibrated=calibration is not None,
             ood=ood_result,
             trust=trust,
+            imputed_features=imputed,
         )
 
         try:
@@ -617,8 +696,10 @@ def create_app() -> FastAPI:
         predictor = app.state.predictor
         if predictor is None:
             raise HTTPException(status_code=503, detail="Servis hazır değil.")
-        numerical, categorical, original_value = contract.what_if_rows(
-            payload.record, payload.feature, payload.values
+        numerical, categorical, original_value, imputed = (
+            contract.what_if_rows_imputed(
+                payload.record, payload.feature, payload.values
+            )
         )
         calibration = app.state.calibration
         try:
@@ -655,6 +736,7 @@ def create_app() -> FastAPI:
                 )
                 for value, p in zip(payload.values, values[1:], strict=True)
             ],
+            imputed_features=imputed if contract.imputation is not None else None,
         )
 
     @app.post(
@@ -663,13 +745,16 @@ def create_app() -> FastAPI:
         dependencies=[Depends(enforce_prediction_limit)],
     )
     def explain(body: object = Depends(_json_body)) -> ExplanationResponse:
-        """Tahminleri tam Shapley değerleriyle açıkla; kayıt tutulmaz.
+        """Tahminleri Shapley değerleriyle açıkla; kayıt tutulmaz.
 
-        Her kayıt için 2^3 = 8 alt küme x arka plan boyutu kadar model
-        çağrısı yapılır. Bu yüzden istek başına en fazla 8 kayıt kabul edilir
-        ve istek tahmin kotasından düşer.
+        Oyuncular ORİJİNAL özelliklerdir (her kategorik sütun tek oyuncu).
+        En fazla 10 özellikte tam (exact) hesap yapılır; daha fazlasında
+        (ör. Adult) tohumlu permütasyon örneklemesi kullanılır ve yanıttaki
+        ``method``/``permutations`` alanları bunu belirtir. İstek başına en
+        fazla 8 kayıt kabul edilir ve istek tahmin kotasından düşer.
         """
         contract = app.state.contract
+        imputed: list[list[str]] | None = None
         if contract is None:
             payload = parse_model(ExplanationRequest, body)
             numerical = np.array(
@@ -679,13 +764,18 @@ def create_app() -> FastAPI:
                 ],
                 dtype=np.float64,
             )
-            categories = [record.category_id for record in payload.records]
+            categorical = np.array(
+                [[record.category_id] for record in payload.records],
+                dtype=np.int64,
+            )
         else:
             encoded = contract.encode_records(
                 parse_model(SchemaExplanationRequest, body).records
             )
             numerical = encoded.numerical
-            categories = [int(row[0]) for row in encoded.categorical]
+            categorical = encoded.categorical
+            if contract.imputation is not None:
+                imputed = encoded.imputed
 
         predictor = app.state.predictor
         background = app.state.explain_background
@@ -701,18 +791,28 @@ def create_app() -> FastAPI:
             )
 
         feature_names = list(background.feature_names)
-        # Tam Shapley açıklaması tek kategorik sütunu destekler; şemalı
-        # modelde arka plan paketi şemanın sütunlarıyla birebir eşleşmeli.
+        category_names = list(background.category_names or (background.category_name,))
+        # Şemalı modelde arka plan paketi şemanın sütunlarıyla birebir eşleşmeli.
         if contract is not None and (
             feature_names != contract.numerical_names
-            or contract.categorical_names != [background.category_name]
+            or contract.categorical_names != category_names
         ):
             raise HTTPException(
                 status_code=503,
                 detail="Açıklama arka planı modelin veri şemasıyla uyumsuz.",
             )
+        if categorical.shape[1] != len(category_names):
+            raise HTTPException(
+                status_code=503,
+                detail="Açıklama arka planı modelin veri şemasıyla uyumsuz.",
+            )
+        bg_categorical = (
+            background.categorical
+            if background.categorical is not None
+            else background.categories[:, None]
+        )
 
-        flags: list[bool | None] = [None] * len(categories)
+        flags: list[bool | None] = [None] * len(numerical)
         if ood_bundle is not None:
             if ood_bundle.feature_names != tuple(feature_names):
                 raise HTTPException(
@@ -724,25 +824,31 @@ def create_app() -> FastAPI:
 
         explanations = []
         base_value = 0.0
+        method = EXACT_METHOD
+        permutations = None
         try:
-            for values, category, flag in zip(
-                numerical, categories, flags, strict=True
+            for index, (values, codes, flag) in enumerate(
+                zip(numerical, categorical, flags, strict=True)
             ):
-                result = explain_tabular(
+                result = explain_record(
                     predictor,
                     feature_names,
-                    background.category_name,
+                    category_names,
                     values,
-                    category,
+                    codes,
                     background.numerical,
-                    background.categories,
+                    bg_categorical,
                 )
                 base_value = result.base_value
+                method, permutations = result.method, result.permutations
                 explanations.append(
                     RecordExplanation(
                         prediction=result.prediction,
                         contributions=result.contributions,
                         ood_flagged=flag,
+                        imputed_features=(
+                            None if imputed is None else imputed[index]
+                        ),
                     )
                 )
         except (ValueError, TypeError) as error:
@@ -767,6 +873,8 @@ def create_app() -> FastAPI:
 
         return ExplanationResponse(
             artifact_id=app.state.artifact_id,
+            method=method,
+            permutations=permutations,
             base_value=base_value,
             background_sha256=background.bundle_sha256,
             explanations=explanations,
@@ -854,10 +962,21 @@ def create_app() -> FastAPI:
             )
         if store is None:
             raise HTTPException(status_code=503, detail="Servis hazır değil.")
+        by_hash = "calibration_sha256" in reference
         try:
-            current = store.recent_values(
-                last, app.state.model_sha256, bool(reference["calibrated"])
-            )
+            # New references carry the calibration bundle hash: traces are
+            # separated by that hash. Older ones only by the calibrated flag.
+            if by_hash:
+                current = store.recent_values(
+                    last,
+                    app.state.model_sha256,
+                    bool(reference["calibrated"]),
+                    reference["calibration_sha256"],
+                )
+            else:
+                current = store.recent_values(
+                    last, app.state.model_sha256, bool(reference["calibrated"])
+                )
         except SQLAlchemyError as error:
             logger.warning(
                 "handled_error",
@@ -877,6 +996,9 @@ def create_app() -> FastAPI:
             "min_records": DRIFT_MIN_RECORDS,
             "reliable": len(probabilities) >= DRIFT_MIN_RECORDS,
             "calibrated": reference["calibrated"],
+            "separated_by": "calibration_sha256" if by_hash else "calibrated_flag",
+            "calibration_sha256": reference.get("calibration_sha256"),
+            "reference_lineage": reference.get("lineage"),
             "probability_psi": None,
             "probability_level": None,
             "ood": None,
@@ -1029,13 +1151,38 @@ def create_app() -> FastAPI:
     def list_predictions(
         limit: int = Query(20, ge=1, le=100),
         offset: int = Query(0, ge=0),
+        decision: Literal[
+            "reliable", "uncertain", "abstain", "human_review"
+        ] | None = Query(None),
+        model_sha256: str | None = Query(None, pattern=r"^[0-9a-f]{64}$"),
+        artifact_id: str | None = Query(None, min_length=1, max_length=128),
+        since: datetime | None = Query(None),
+        until: datetime | None = Query(None),
     ) -> dict[str, object]:
-        """Tahmin kayıtlarını yeniden eskiye sayfalı listele (özet)."""
+        """Tahmin kayıtlarını yeniden eskiye sayfalı listele (özet).
+
+        Filtreler isteğe bağlıdır; ``since``/``until`` saat dilimi içermelidir
+        (ör. ``2026-01-01T00:00:00Z``). ``total`` filtreye uyan kayıt sayısıdır.
+        """
         store = app.state.trace_store
         if store is None:
             raise HTTPException(status_code=503, detail="Servis hazır değil.")
+        for name, moment in (("since", since), ("until", until)):
+            if moment is not None and moment.tzinfo is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"{name} must include a time zone (e.g. Z).",
+                )
         try:
-            total, items = store.list_recent(limit=limit, offset=offset)
+            total, items = store.list_recent(
+                limit=limit,
+                offset=offset,
+                decision=decision,
+                model_sha256=model_sha256,
+                artifact_id=artifact_id,
+                since=since,
+                until=until,
+            )
         except SQLAlchemyError as error:
             logger.warning(
                 "handled_error",
@@ -1088,4 +1235,79 @@ def create_app() -> FastAPI:
 
         return PredictionTraceResponse(**trace)
 
+    register_read_views(app, logger)
+    _document_raw_bodies(app)
+
+    # CORS is off unless ML_CORS_ORIGINS lists exact origins. Added last so
+    # it is the outermost layer (preflight answered before other checks).
+    cors_origins = parse_cors_origins(os.environ.get("ML_CORS_ORIGINS"))
+    if cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(cors_origins),
+            allow_credentials=False,
+            allow_methods=["GET", "POST"],
+            allow_headers=[
+                "Content-Type",
+                "X-Predict-Key",
+                "X-Trace-Read-Key",
+                "X-Feedback-Key",
+                REQUEST_ID_HEADER,
+            ],
+            expose_headers=[REQUEST_ID_HEADER, "Retry-After"],
+        )
+
     return app
+
+
+# Endpoints whose body is read raw (validation depends on the loaded model):
+# OpenAPI shows both accepted request shapes; runtime validation is unchanged.
+_RAW_BODY_MODELS = {
+    "/predict": (PredictionRequest, SchemaPredictionRequest),
+    "/what-if": (WhatIfRequest, SchemaWhatIfRequest),
+    "/explain": (ExplanationRequest, SchemaExplanationRequest),
+}
+
+
+def _document_raw_bodies(app: FastAPI) -> None:
+    """Add pydantic request body schemas to OpenAPI for raw-body endpoints."""
+
+    def openapi() -> dict:
+        if app.openapi_schema:
+            return app.openapi_schema
+        schema = get_openapi(
+            title=app.title, version=app.version, routes=app.routes
+        )
+        components = schema.setdefault("components", {}).setdefault("schemas", {})
+        for path, models in _RAW_BODY_MODELS.items():
+            operation = schema.get("paths", {}).get(path, {}).get("post")
+            if operation is None:
+                continue
+            refs = []
+            for model in models:
+                body = model.model_json_schema(
+                    ref_template="#/components/schemas/{model}"
+                )
+                for name, definition in body.pop("$defs", {}).items():
+                    components.setdefault(name, definition)
+                components.setdefault(model.__name__, body)
+                refs.append({"$ref": f"#/components/schemas/{model.__name__}"})
+            operation["requestBody"] = {
+                "required": True,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "anyOf": refs,
+                            "description": (
+                                "Legacy models accept the fixed record format; "
+                                "schema-trained models accept records keyed by "
+                                "the dataset schema (see GET /model/schema)."
+                            ),
+                        }
+                    }
+                },
+            }
+        app.openapi_schema = schema
+        return schema
+
+    app.openapi = openapi  # type: ignore[method-assign]

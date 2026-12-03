@@ -42,7 +42,9 @@ class PredictionRequest(BaseModel):
 # Şemayla eğitilmiş modellerde kayıt alanları modelin veri şemasından gelir;
 # alan adı, tür, aralık ve kategori kontrolü input_contract modülündedir.
 SchemaValue = StrictBool | StrictInt | StrictFloat | StrictStr
-SchemaRecord = dict[str, SchemaValue]
+# null is accepted here and decided by the contract: imputed when the run has
+# a training-time imputation record, otherwise rejected with 422.
+SchemaRecord = dict[str, SchemaValue | None]
 
 
 class SchemaPredictionRequest(BaseModel):
@@ -115,6 +117,9 @@ class PredictionResponse(BaseModel):
     calibrated: bool = False
     ood: OODResponse | None = None
     trust: TrustResponse | None = None
+    # Only for runs with a training-time imputation record: per record, the
+    # features whose null value was replaced by the fitted value.
+    imputed_features: list[list[str]] | None = None
 
 
 class LineageSummary(BaseModel):
@@ -123,6 +128,21 @@ class LineageSummary(BaseModel):
     dataset_sha256: str | None = None
     schema_sha256: str | None = None
     split_sha256: str | None = None
+
+
+class ModelCapabilities(BaseModel):
+    """Feature flags of the running service."""
+
+    explain_available: bool
+    # exact_shapley_interventional | permutation_shapley_interventional | None
+    explain_method: str | None = None
+    what_if_available: bool = True
+    calibration: bool
+    ood: bool
+    imputation: bool
+    evaluation_report: bool
+    drift_reference: bool
+    registry: bool
 
 
 class ModelInfoResponse(BaseModel):
@@ -142,6 +162,8 @@ class ModelInfoResponse(BaseModel):
     schema_sha256: str | None = None
     # Yalnızca veri soy kaydı (lineage) olan modellerde dolu.
     lineage: LineageSummary | None = None
+    # What this deployment can do (UI can hide unavailable actions).
+    capabilities: ModelCapabilities | None = None
 
 
 class PredictionTraceResponse(BaseModel):
@@ -206,6 +228,8 @@ class RecordExplanation(BaseModel):
     contributions: dict[str, float]
     # OOD yapılandırılmışsa: bu kayıt eğitim dağılımının dışında mı?
     ood_flagged: bool | None = None
+    # Only for runs with imputation: features filled by imputation.
+    imputed_features: list[str] | None = None
 
 
 class ExplanationResponse(BaseModel):
@@ -214,7 +238,10 @@ class ExplanationResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     artifact_id: str
+    # exact_shapley_interventional or permutation_shapley_interventional
     method: str = "exact_shapley_interventional"
+    # Sampled method only: number of feature orders (seeded, deterministic).
+    permutations: int | None = None
     base_value: Annotated[float, Field(ge=0, le=1)]
     background_sha256: str
     explanations: list[RecordExplanation]
@@ -249,3 +276,5 @@ class WhatIfResponse(BaseModel):
     original_probability: Annotated[float, Field(ge=0, le=1)]
     calibrated: bool
     points: list[WhatIfPointResponse]
+    # Only for runs with imputation: features of the record that were imputed.
+    imputed_features: list[str] | None = None

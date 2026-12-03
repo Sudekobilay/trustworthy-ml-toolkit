@@ -6,6 +6,11 @@ feature names, types, numeric ranges and category values all come from the
 schema. Categorical values are given as in the source data (e.g. strings)
 and encoded by the schema's category order; unknown values are rejected.
 
+When the run carries a training-time imputation record, a ``null`` value
+is replaced by the fitted value (median / unknown or most frequent
+category) and the field name is reported in ``imputed``. Without the record
+``null`` is rejected (422), as before. An absent field is always rejected.
+
 Models without a schema (older runs) keep the fixed ``PredictionRecord``
 request format; this module is not used for them.
 """
@@ -52,13 +57,18 @@ class EncodedRecords:
     numerical: np.ndarray  # float64 [n, d]
     categorical: np.ndarray  # int64 [n, k]
     stored: list[dict[str, dict[str, float | int]]]
+    # Per record: names of features filled by imputation (request order).
+    imputed: list[list[str]]
 
 
 class SchemaContract:
     """Model input contract built from a DatasetSchema."""
 
-    def __init__(self, schema: DatasetSchema) -> None:
+    def __init__(
+        self, schema: DatasetSchema, imputation: dict | None = None
+    ) -> None:
         self.schema = schema
+        self.imputation = imputation
         self.numerical: list[ColumnSpec] = list(schema.numerical_features)
         self.categorical: list[ColumnSpec] = list(schema.categorical_features)
         self.numerical_names = [c.name for c in self.numerical]
@@ -108,9 +118,26 @@ class SchemaContract:
             ) from None
 
     # Records -------------------------------------------------------------
+    def _fill(self, spec: ColumnSpec, value: object, loc: tuple) -> object:
+        """Replace ``None`` by the fitted value, or reject it."""
+        if value is not None:
+            return value
+        if self.imputation is None:
+            raise RequestValidationError(
+                [validation_error(loc, "Input should not be null", value)]
+            )
+        group = "numerical" if spec.role == "numerical" else "categorical"
+        return self.imputation[group][spec.name]["value"]
+
     def encode_record(
         self, record: object, loc: tuple
     ) -> tuple[list[float], list[int]]:
+        numerical, categorical, _ = self.encode_record_imputed(record, loc)
+        return numerical, categorical
+
+    def encode_record_imputed(
+        self, record: object, loc: tuple
+    ) -> tuple[list[float], list[int], list[str]]:
         if not isinstance(record, dict):
             raise RequestValidationError(
                 [validation_error(loc, "Record should be an object", record)]
@@ -126,22 +153,36 @@ class SchemaContract:
         ]
         if errors:
             raise RequestValidationError(errors)
+        imputed = [
+            name
+            for name in [*self.numerical_names, *self.categorical_names]
+            if record[name] is None
+        ]
         numerical = [
-            self.numeric_value(spec, record[spec.name], (*loc, spec.name))
+            self.numeric_value(
+                spec,
+                self._fill(spec, record[spec.name], (*loc, spec.name)),
+                (*loc, spec.name),
+            )
             for spec in self.numerical
         ]
         categorical = [
-            self.category_code(spec, record[spec.name], (*loc, spec.name))
+            self.category_code(
+                spec,
+                self._fill(spec, record[spec.name], (*loc, spec.name)),
+                (*loc, spec.name),
+            )
             for spec in self.categorical
         ]
-        return numerical, categorical
+        return numerical, categorical, imputed
 
     def encode_records(
         self, records: Sequence[object], loc: tuple = ("records",)
     ) -> EncodedRecords:
-        numerical, categorical, stored = [], [], []
+        numerical, categorical, stored, imputed = [], [], [], []
         for index, record in enumerate(records):
-            num, cat = self.encode_record(record, (*loc, index))
+            num, cat, filled = self.encode_record_imputed(record, (*loc, index))
+            imputed.append(filled)
             numerical.append(num)
             categorical.append(cat)
             stored.append(
@@ -160,17 +201,30 @@ class SchemaContract:
                 len(records), len(self.categorical_names)
             ),
             stored=stored,
+            imputed=imputed,
         )
 
     def what_if_rows(
         self, record: object, feature: str, values: Sequence[object]
     ) -> tuple[np.ndarray, np.ndarray, object]:
         """Rows: the original record first, then one row per trial value."""
+        numerical, categorical, original, _ = self.what_if_rows_imputed(
+            record, feature, values
+        )
+        return numerical, categorical, original
+
+    def what_if_rows_imputed(
+        self, record: object, feature: str, values: Sequence[object]
+    ) -> tuple[np.ndarray, np.ndarray, object, list[str]]:
+        """Like :meth:`what_if_rows`, plus the imputed feature names.
+
+        An imputed original value is reported as the fitted value.
+        """
         if feature not in self.feature_names:
             raise RequestValidationError(
                 [validation_error(("feature",), "Unknown feature", feature)]
             )
-        num, cat = self.encode_record(record, ("record",))
+        num, cat, imputed = self.encode_record_imputed(record, ("record",))
         numerical = np.repeat(
             np.asarray([num], dtype=np.float64), len(values) + 1, axis=0
         )
@@ -178,6 +232,9 @@ class SchemaContract:
             np.asarray([cat], dtype=np.int64), len(values) + 1, axis=0
         )
         original = record[feature]  # type: ignore[index]
+        if original is None and self.imputation is not None:
+            group = "numerical" if feature in self.numerical_names else "categorical"
+            original = self.imputation[group][feature]["value"]
         if feature in self.numerical_names:
             index = self.numerical_names.index(feature)
             spec = self.numerical[index]
@@ -192,4 +249,4 @@ class SchemaContract:
                 categorical[row, index] = self.category_code(
                     spec, value, ("values", row - 1)
                 )
-        return numerical, categorical, original
+        return numerical, categorical, original, imputed

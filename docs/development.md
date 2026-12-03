@@ -77,8 +77,10 @@ Python 3.12, using CPU-only PyTorch, all extras and the pinned constraints. A
 
 - **Trees are compared but not served.** Loading pickled models allows arbitrary
   code execution.
-- **Exact Shapley values instead of the SHAP library.** With few features, exact
-  values are affordable and easier to verify in tests.
+- **Own Shapley code instead of the SHAP library.** With up to 10 original
+  features exact values are affordable and easy to verify in tests; above that a
+  seeded antithetic permutation estimate keeps the efficiency property, and the
+  response names the method. Categorical columns are one player each.
 - **Trust before accuracy.** The service may answer `abstain` or `human_review`;
   a refused prediction is better than a confident wrong one.
 - **Validation for choices, test for reporting.** Calibration, OOD and fairness
@@ -91,11 +93,12 @@ Python 3.12, using CPU-only PyTorch, all extras and the pinned constraints. A
   restart (there is no Redis or other shared store). Run one worker per
   container (as the image does) or enforce limits at a gateway.
 - The trace store is a single SQLite file: run one writer container per volume.
-- `/explain` returns 503 for the Adult model: exact Shapley explanations support a
-  background with a single categorical feature, and Adult has several.
-- For endpoints validated against a dataset schema at runtime (`/predict`,
-  `/what-if`, `/explain`), the OpenAPI docs do not show the request body model.
-- Some older example scripts ignore the group split recorded by `--group-column`
-  and rebuild record-based splits.
-- The pipeline does not impute missing values; nulls in non-nullable columns are
-  rejected.
+- `/explain` for models with more than 10 original features (e.g. Adult, 12)
+  uses a seeded permutation estimate (64 orders), not exact Shapley values;
+  the response says `method: permutation_shapley_interventional`. Contributions
+  still sum exactly to prediction minus base value.
+- Imputation applies only to serving requests of runs trained with this
+  version (`null` fields); training data must still be complete, and imputed
+  feature names are not stored in the trace database.
+- `GET /runs` reads `report.json` of every run folder on each request; very
+  large run folders make it slow.

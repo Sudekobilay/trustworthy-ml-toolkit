@@ -30,8 +30,16 @@ def build_reference(
     ood_bundle_sha256: str | None = None,
     bins: int = 10,
     feature_values: Mapping[str, Sequence[float]] | None = None,
+    calibration_sha256: str | None = None,
+    lineage: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Referans ozetini olustur (dosyaya yazmaz).
+
+    calibration_sha256: identity of the calibration bundle used for the
+    reference probabilities (None when uncalibrated). It is always written,
+    so the API separates traces by calibration bundle hash instead of only
+    the calibrated flag; older references without the key keep the flag.
+    lineage: optional dataset/schema/split hashes of the reference data.
 
     feature_values verilirse sayisal ozellik basina dilimler de eklenir
     ("features"). Eski referanslarda bu alan yoktur; API bolumu atlar.
@@ -41,6 +49,7 @@ def build_reference(
         "schema_version": SCHEMA_VERSION,
         "model_sha256": model_sha256,
         "calibrated": bool(calibrated),
+        "calibration_sha256": calibration_sha256,
         "created_at_utc": datetime.now(UTC).isoformat(),
         "probability": {"count": len(probabilities), "edges": edges, "shares": shares},
         "ood": None,
@@ -56,6 +65,10 @@ def build_reference(
             "shares": score_shares,
             "flag_rate": float(np.mean(np.asarray(ood_flags, dtype=bool))),
         }
+    if calibration_sha256 is not None and not calibrated:
+        raise ValueError("calibration_sha256 requires calibrated=True.")
+    if lineage is not None:
+        payload["lineage"] = dict(lineage)
     if feature_values is not None:
         features: dict[str, object] = {}
         for name, values in feature_values.items():

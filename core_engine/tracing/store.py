@@ -19,6 +19,7 @@ from sqlalchemy import (
     Integer,
     String,
     UniqueConstraint,
+    cast,
     create_engine,
     delete,
     func,
@@ -502,21 +503,59 @@ class PredictionTraceStore:
             return result
 
     def list_recent(
-        self, limit: int = 20, offset: int = 0
+        self,
+        limit: int = 20,
+        offset: int = 0,
+        *,
+        decision: str | None = None,
+        model_sha256: str | None = None,
+        artifact_id: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> tuple[int, list[dict[str, object]]]:
         """Kayıtları yeniden eskiye özet olarak döndür (salt okunur).
 
-        Dönüş: (toplam kayıt sayısı, bu sayfadaki özetler). Ayrıntı için get().
+        Dönüş: (filtreye uyan toplam kayıt sayısı, bu sayfadaki özetler).
+        Filtreler (hepsi isteğe bağlı): decision (en az bir kaydın güven
+        durumu), model_sha256, artifact_id, since (dahil) / until (hariç)
+        UTC zaman aralığı. Ayrıntı için get().
         """
         if not 1 <= limit <= 100:
             raise ValueError("limit 1-100 arasında olmalıdır.")
         if offset < 0:
             raise ValueError("offset negatif olamaz.")
+        if decision is not None and decision not in _TRUST_STATUSES:
+            raise ValueError("Geçersiz güven durumu.")
+
+        conditions = []
+        if model_sha256 is not None:
+            conditions.append(PredictionTrace.model_sha256 == model_sha256)
+        if artifact_id is not None:
+            conditions.append(PredictionTrace.artifact_id == artifact_id)
+        if since is not None:
+            conditions.append(PredictionTrace.created_at_utc >= _utc_text(since))
+        if until is not None:
+            conditions.append(PredictionTrace.created_at_utc < _utc_text(until))
+        if decision is not None:
+            # statuses is a JSON list of fixed words; a quoted substring match
+            # works for the JSON text on SQLite and PostgreSQL alike.
+            conditions.append(
+                PredictionTrace.request_id.in_(
+                    select(PredictionTrustEvaluation.request_id).where(
+                        cast(PredictionTrustEvaluation.statuses, String).like(
+                            f'%"{decision}"%'
+                        )
+                    )
+                )
+            )
 
         with self._sessions() as session:
-            total = session.scalar(select(func.count()).select_from(PredictionTrace))
+            total = session.scalar(
+                select(func.count()).select_from(PredictionTrace).where(*conditions)
+            )
             rows = session.scalars(
                 select(PredictionTrace)
+                .where(*conditions)
                 .order_by(
                     PredictionTrace.created_at_utc.desc(),
                     PredictionTrace.request_id,
@@ -524,6 +563,15 @@ class PredictionTraceStore:
                 .limit(limit)
                 .offset(offset)
             ).all()
+            ids = [row.request_id for row in rows]
+            trusts = {
+                row.request_id: list(row.statuses)
+                for row in session.scalars(
+                    select(PredictionTrustEvaluation).where(
+                        PredictionTrustEvaluation.request_id.in_(ids)
+                    )
+                )
+            } if ids else {}
             items = [
                 {
                     "request_id": row.request_id,
@@ -532,6 +580,8 @@ class PredictionTraceStore:
                     "record_count": len(row.probabilities),
                     "calibrated": row.calibrated,
                     "model_sha256": row.model_sha256,
+                    # Trust decisions per record; None for old traces.
+                    "statuses": trusts.get(row.request_id),
                 }
                 for row in rows
             ]
@@ -581,11 +631,17 @@ class PredictionTraceStore:
         return selected
 
     def recent_values(
-        self, last: int, model_sha256: str | None, calibrated: bool
+        self,
+        last: int,
+        model_sha256: str | None,
+        calibrated: bool,
+        calibration_sha256: str | None | object = ...,
     ) -> dict[str, object]:
         """Drift için son tahmin kayıtlarının olasılık, OOD ve girdi değerleri.
 
         Yalnızca aynı modele ve aynı kalibrasyon durumuna ait kayıtlar alınır.
+        calibration_sha256 verilirse (None dahil) kayıtlar kalibrasyon paketi
+        kimliğine göre de ayrılır; verilmezse yalnızca bayrak kullanılır.
         last tahmin kaydı (istek değil) sayısıdır. Salt okunur.
         """
         if not 1 <= last <= 10000:
@@ -596,7 +652,9 @@ class PredictionTraceStore:
         features: dict[str, list[float]] = {}
         input_records = 0
         with self._sessions() as session:
-            selected = self._recent_traces(session, last, model_sha256, calibrated)
+            selected = self._recent_traces(
+                session, last, model_sha256, calibrated, calibration_sha256
+            )
             ids = [trace.request_id for trace, _ in selected]
             oods = {
                 row.request_id: row

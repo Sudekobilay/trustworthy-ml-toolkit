@@ -169,18 +169,27 @@ class ModelRegistry:
         model_sha256: str,
         note: str = "",
         override_reason: str | None = None,
+        gate: Any | None = None,
     ) -> None:
         """Promote; with a gate, failed checks need an explicit override reason.
 
-        An override is recorded in the event (``gate_override``) together with
-        the failures it bypassed.
+        ``gate`` (optional, e.g. ``PromotionGate``) applies to this call only
+        and takes precedence over the instance's ``promotion_gate``; with
+        neither, promotion is ungated (legacy behaviour). An override is
+        recorded in the event (``gate_override``) together with the failures
+        it bypassed.
         """
         with self._locked():
-            self._promote(model_sha256, note, override_reason)
+            self._promote(model_sha256, note, override_reason, gate)
 
     def _promote(
-        self, model_sha256: str, note: str, override_reason: str | None = None
+        self,
+        model_sha256: str,
+        note: str,
+        override_reason: str | None = None,
+        gate: Any | None = None,
     ) -> None:
+        gate = gate if gate is not None else self.promotion_gate
         status = self._status(model_sha256)
         if status == "retired":
             raise RegistryError("Emekli model yayina alinamaz.")
@@ -193,9 +202,9 @@ class ModelRegistry:
             "model_sha256": model_sha256,
             "note": note,
         }
-        if self.promotion_gate is not None:
+        if gate is not None:
             run_dir = self._run_dir(model_sha256)
-            result = self.promotion_gate.check(model_sha256, run_dir)
+            result = gate.check(model_sha256, run_dir)
             event["gate"] = result.to_event()
             if not result.passed:
                 if override_reason is None:

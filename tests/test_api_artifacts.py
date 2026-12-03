@@ -128,7 +128,19 @@ def test_api_exposes_loaded_model_metadata(
         "artifact_id": saved_run.name,
         **reference.describe(),
     }
-    assert response.json() == expected
+    body = response.json()
+    # Additive feature flags; nothing optional is configured here.
+    assert body.pop("capabilities") == {
+        "explain_available": False,
+        "what_if_available": True,
+        "calibration": False,
+        "ood": False,
+        "imputation": False,
+        "evaluation_report": False,
+        "drift_reference": False,
+        "registry": False,
+    }
+    assert body == expected
     assert response.json()["numerical_features"] == [
         "feature_1",
         "feature_2",

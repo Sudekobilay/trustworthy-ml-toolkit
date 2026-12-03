@@ -26,6 +26,7 @@ from core_engine.data_pipeline.splitting import SplitConfig
 from core_engine.features.prepared_batches import prepared_batches
 from core_engine.features.standardization import StreamingStandardizer
 from core_engine.ml_engine.environment import environment_info
+from core_engine.ml_engine.imputation import fit_imputation
 from core_engine.ml_engine.lineage import (
     build_lineage,
     compute_split_counts,
@@ -90,6 +91,14 @@ def train_from_dataset(
     categorical_names = training.categorical_names
 
     scaler = StreamingStandardizer().fit(b["numerical"].numpy() for b in training)
+    # Serving-time imputation values (train split only; see imputation.py).
+    imputation = fit_imputation(
+        schema,
+        (
+            {"numerical": b["numerical"].numpy(), "categorical": b["categorical"].numpy()}
+            for b in training
+        ),
+    )
 
     model_config = {
         "numerical_features": len(numerical_names),
@@ -137,6 +146,7 @@ def train_from_dataset(
             "target_name": schema.target.name,
             "positive_label": schema.positive_label,
             "dataset_schema": schema.to_dict(),
+            "imputation": imputation,
             "dataset_schema_sha256": schema.schema_sha256,
             "dataset": {
                 "schema_name": schema.name,

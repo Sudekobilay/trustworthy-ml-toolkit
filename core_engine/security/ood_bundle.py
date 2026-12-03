@@ -74,7 +74,10 @@ def load_bound_ood(
         or record.get("input_space") != "raw_numerical"
         or record.get("score_type") != "squared_mahalanobis"
         or record.get("comparison") != "strictly_greater"
-        or record.get("split_algorithm") != "record-split-v1"
+        # Must match the run's split (group split for schema runs).
+        or record.get("split_algorithm")
+        != report.get("split_algorithm", "record-split-v1")
+        or record.get("split_group_column") != report.get("split_group_column")
     ):
         raise ValueError("Desteklenmeyen OOD politikası.")
 
@@ -127,7 +130,9 @@ def load_bound_ood(
 
     if (
         record.get("split_config") != report.get("split_config")
-        or record.get("split_config") != provenance.get("split_config")
+        # Schema-trained runs keep split_config only at report level.
+        or record.get("split_config")
+        != provenance.get("split_config", report.get("split_config"))
     ):
         raise ValueError("OOD ve modelin veri ayrımları eşleşmiyor.")
 

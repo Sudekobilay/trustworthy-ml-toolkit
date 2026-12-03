@@ -31,7 +31,16 @@ class SplitOutputs:
     groups: list | None
 
 
-def _dataset(report: dict, split: str):
+def split_dataset(report: dict, split: str, batch_size: int | None = None):
+    """Dataset of one split exactly as used in training.
+
+    Verifies the data hash and honours ``split_group_column`` (group split)
+    for schema runs. Scripts should use this instead of building datasets.
+    """
+    return _dataset(report, split, batch_size)
+
+
+def _dataset(report: dict, split: str, batch_size: int | None = None):
     data_path = Path(report["data_path"]).resolve()
     expected = report["preprocessing_provenance"]["source"]["sha256"]
     if sha256_file(data_path) != expected:
@@ -43,8 +52,14 @@ def _dataset(report: dict, split: str):
             split=split,  # type: ignore[arg-type]
             split_config=config,
             group_column=report.get("split_group_column"),
+            **({} if batch_size is None else {"batch_size": batch_size}),
         )
-    return SyntheticParquetDataset(data_path, split=split, split_config=config)  # type: ignore[arg-type]
+    return SyntheticParquetDataset(  # type: ignore[arg-type]
+        data_path,
+        split=split,  # type: ignore[arg-type]
+        split_config=config,
+        **({} if batch_size is None else {"batch_size": batch_size}),
+    )
 
 
 def split_outputs(

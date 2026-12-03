@@ -1,4 +1,8 @@
-"""Modelin veri kökeniyle eşleşen bir OOD paketi oluştur."""
+"""Modelin veri kökeniyle eşleşen bir OOD paketi oluştur.
+
+Train/validation bölümleri eğitimdeki ayrımla aynıdır (run_outputs.split_dataset):
+şemalı modellerde grup ayrımı (split_group_column) da uygulanır.
+"""
 
 from __future__ import annotations
 
@@ -10,9 +14,9 @@ from pathlib import Path
 
 import numpy as np
 
-from core_engine.data_pipeline.dataset import SyntheticParquetDataset
 from core_engine.data_pipeline.splitting import SplitConfig
 from core_engine.ml_engine.artifacts import load_verified_artifacts
+from core_engine.ml_engine.run_outputs import split_dataset
 from core_engine.security.integrity import (
     IntegrityError,
     build_manifest,
@@ -22,13 +26,14 @@ from core_engine.security.integrity import (
 from core_engine.security.ood import MahalanobisDetector
 from core_engine.security.ood_threshold import QuantileOODThreshold
 
-FEATURE_NAMES = ["feature_1", "feature_2"]
+FEATURE_NAMES = ["feature_1", "feature_2"]  # synthetic runs
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> Path:
     parser = argparse.ArgumentParser()
     parser.add_argument("--run-dir", type=Path, required=True)
-    args = parser.parse_args()
+    parser.add_argument("--out-root", type=Path, default=Path("artifacts/ood"))
+    args = parser.parse_args(argv)
 
     run_directory = args.run_dir.resolve()
 
@@ -41,17 +46,23 @@ def main() -> None:
     if not isinstance(provenance, dict):
         raise ValueError("Model raporunda ön işleme köken kaydı gerekli.")
 
-    if report.get("feature_names") != FEATURE_NAMES:
+    feature_names = report.get("feature_names")
+    if not isinstance(feature_names, list) or not feature_names:
+        raise ValueError("Modelin sayısal özellikleri eksik.")
+    if "dataset_schema" not in report and feature_names != FEATURE_NAMES:
         raise ValueError("Modelin sayısal özellikleri beklenen sırada değil.")
 
+    split_algorithm = report.get("split_algorithm", "record-split-v1")
     if (
-        provenance.get("feature_names") != FEATURE_NAMES
+        provenance.get("feature_names") != feature_names
         or provenance.get("fit_split") != "train"
-        or provenance.get("split_algorithm") != "record-split-v1"
+        or provenance.get("split_algorithm", split_algorithm) != split_algorithm
     ):
         raise ValueError("Ön işleme köken bilgisi uyumsuz.")
 
-    if provenance.get("split_config") != report.get("split_config"):
+    if provenance.get("split_config", report.get("split_config")) != report.get(
+        "split_config"
+    ):
         raise ValueError("Model ve ön işleme veri ayrımları eşleşmiyor.")
 
     source = provenance.get("source")
@@ -71,11 +82,7 @@ def main() -> None:
 
     config = SplitConfig(**report["split_config"])
 
-    training = SyntheticParquetDataset(
-        data_path,
-        split="train",
-        split_config=config,
-    )
+    training = split_dataset(report, "train")
     detector = MahalanobisDetector().fit(
         batch["numerical"].numpy() for batch in training
     )
@@ -83,11 +90,7 @@ def main() -> None:
     if detector.n_samples_seen_ != provenance.get("training_samples"):
         raise ValueError("OOD ve ön işleme eğitim kayıt sayıları eşleşmiyor.")
 
-    validation = SyntheticParquetDataset(
-        data_path,
-        split="validation",
-        split_config=config,
-    )
+    validation = split_dataset(report, "validation")
 
     calibration_parts: list[np.ndarray] = []
     control_parts: list[np.ndarray] = []
@@ -130,7 +133,7 @@ def main() -> None:
         expected_files=model_files,
     )
 
-    root = Path("artifacts/ood")
+    root = args.out_root
     root.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="bound_", dir=root))
 
@@ -138,14 +141,14 @@ def main() -> None:
 
     record = {
         "format_version": 1,
-        "feature_names": FEATURE_NAMES,
+        "feature_names": feature_names,
         "input_space": "raw_numerical",
         "score_type": "squared_mahalanobis",
         "comparison": "strictly_greater",
         "threshold_policy": asdict(policy),
         "training_samples": detector.n_samples_seen_,
         "split_config": asdict(config),
-        "split_algorithm": "record-split-v1",
+        "split_algorithm": split_algorithm,
         "calibration_selection": "validation_record_id_even",
         "control_selection": "validation_record_id_odd",
         "source_sha256": source_hash,
@@ -157,10 +160,12 @@ def main() -> None:
             "control_samples": int(control_scores.size),
             "normal_flagged": int(normal_flags.sum()),
             "shifted_flagged": int(shifted_flags.sum()),
-            "synthetic_shift": [4.0, 4.0],
+            "synthetic_shift": [4.0] * len(feature_names),
         },
         "test_evaluated": False,
     }
+    if report.get("split_group_column") is not None:
+        record["split_group_column"] = report["split_group_column"]
 
     (directory / "policy.json").write_text(
         json.dumps(record, indent=2, allow_nan=False) + "\n",
@@ -168,7 +173,7 @@ def main() -> None:
     )
 
     restored = MahalanobisDetector.load(directory / "detector.json")
-    probe = np.array([[0.0, 0.0], [8.0, 8.0]])
+    probe = np.array([[0.0] * len(feature_names), [8.0] * len(feature_names)])
 
     original_scores = detector.score_samples(probe)
     restored_scores = restored.score_samples(probe)
@@ -195,6 +200,7 @@ def main() -> None:
     print("Kaydetme / yükleme eşleşmesi: BAŞARILI")
     print("Bağlı OOD paket klasörü:", directory)
     print("Son test bölümü kullanılmadı.")
+    return directory
 
 
 if __name__ == "__main__":

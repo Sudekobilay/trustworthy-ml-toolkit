@@ -12,11 +12,10 @@ from pathlib import Path
 
 import torch
 
-from core_engine.data_pipeline.dataset import SyntheticParquetDataset
-from core_engine.data_pipeline.splitting import SplitConfig
 from core_engine.features.prepared_batches import prepared_batches
 from core_engine.ml_engine.artifacts import load_verified_artifacts
 from core_engine.ml_engine.drift import flag_rate_change, psi, psi_level
+from core_engine.ml_engine.run_outputs import split_dataset
 from core_engine.security.integrity import IntegrityError, sha256_file
 from core_engine.security.ood_bundle import load_bound_ood
 
@@ -30,10 +29,9 @@ def _reference(run_dir: Path, ood_dir: Path) -> tuple[list[float], list[float], 
     data_path = Path(report["data_path"]).resolve()
     if sha256_file(data_path) != report["preprocessing_provenance"]["source"]["sha256"]:
         raise IntegrityError("Veri dosyasi modelin egitim kaynagiyla eslesmiyor.")
-    split_config = SplitConfig(**report["split_config"])
-
-    def validation() -> SyntheticParquetDataset:
-        return SyntheticParquetDataset(data_path, split="validation", split_config=split_config)
+    def validation():
+        # Same split as training (honours a group split for schema runs).
+        return split_dataset(report, "validation")
 
     probabilities: list[float] = []
     loaded.model.eval()

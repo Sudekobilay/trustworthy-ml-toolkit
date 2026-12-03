@@ -49,6 +49,9 @@ def isolated_ood_configuration(
     monkeypatch.delenv("ML_FEEDBACK_KEY", raising=False)
     monkeypatch.delenv("ML_STORE_INPUTS", raising=False)
     monkeypatch.delenv("ML_INPUT_RETENTION_DAYS", raising=False)
+    monkeypatch.delenv("ML_CORS_ORIGINS", raising=False)
+    monkeypatch.delenv("ML_RUNS_ROOT", raising=False)
+    monkeypatch.delenv("ML_IMPUTATION_MAX_RELIABLE", raising=False)
 
 
 @pytest.fixture

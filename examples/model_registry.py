@@ -61,7 +61,9 @@ def main(argv: list[str] | None = None) -> int:
             max_fairness_gap=args.max_fairness_gap,
             split=args.gate_split,
         )
-    registry = ModelRegistry(args.registry, promotion_gate=gate)
+    # The gate is passed to promote() per call: the same library code path
+    # as ModelRegistry(...).promote(sha, gate=PromotionGate(...)).
+    registry = ModelRegistry(args.registry)
 
     try:
         if args.command == "register":
@@ -71,7 +73,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"KAYDEDILDI: {sha}")
         elif args.command == "promote":
             registry.promote(
-                args.sha, note=args.note, override_reason=args.override_reason
+                args.sha,
+                note=args.note,
+                override_reason=args.override_reason,
+                gate=gate,
             )
             print(f"YAYINDA: {args.sha}")
         elif args.command == "rollback":
