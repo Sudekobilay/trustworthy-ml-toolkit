@@ -127,42 +127,65 @@ model (see [API request format](docs/api.md#request-format)).
 
 ## Architecture
 
-```text
-core_engine/              Python library
-  data_pipeline/          Dataset schema, CSV ingest, quality report, manifest,
-                          Parquet access, record- and group-based splitting
-  features/               Prepared batches, standardization, preprocessing bundle
-  ml_engine/              Models (logistic, tabular MLP), training, evaluation and
-                          evaluation report, calibration, abstention, Shapley and
-                          what-if, fairness and mitigation, robustness, drift,
-                          registry and promotion gate
-  security/               Integrity manifests, OOD detection (Mahalanobis, kNN)
-                          and thresholds, rate limiting
-  tracing/                Prediction trace store (SQLAlchemy, SQLite)
-fastapi_boilerplate/app/  FastAPI service: settings, access keys, input contract,
-                          JSON logging, endpoints
-examples/                 Command-line tools (ingest, train, bundles, reports)
-tests/                    pytest suite
-```
+The system is organized in four layers. Datasets, model runs and trust bundles
+are each bound to a SHA-256 manifest, so every artifact passed between layers
+can be verified.
 
 ```mermaid
-flowchart LR
-    csv[("CSV + schema")] --> ingest["Ingest<br/>quality report + manifest"]
-    ingest --> train["Training<br/>logistic / MLP"]
-    train --> run["Run artifacts<br/>+ integrity manifest"]
-    run --> bundles["OOD / calibration / explain bundles<br/>evaluation report, drift reference"]
-    run --> reg["Model registry<br/>append-only, gated promotion"]
-    reg -. "active model check" .-> api
-    run --> api["FastAPI service"]
+flowchart TB
+    subgraph data["Data layer"]
+        direction LR
+        src[("CSV / JSONL / Parquet")] --> ingest["Ingest<br/>schema contract, quality report"]
+        ingest --> ds[("Versioned dataset<br/>Parquet parts + manifest")]
+    end
+
+    subgraph ml["Model layer"]
+        direction LR
+        train["Training<br/>logistic / tabular MLP"] --> run[("Run artifacts<br/>model, preprocessing, lineage")]
+        run --> eval["Evaluation report<br/>metrics, slices, fairness"]
+        run --> bundles["Trust bundles<br/>calibration, OOD, explanations"]
+    end
+
+    subgraph gov["Governance layer"]
+        direction LR
+        reg["Model registry<br/>append-only events"] --> gate{"Promotion gate"}
+    end
+
+    subgraph serve["Serving layer"]
+        direction LR
+        api["FastAPI service"] --> traces[("Prediction traces<br/>SQLite + Alembic")]
+        traces --> mon["Drift and performance<br/>monitoring"]
+    end
+
+    ds --> train
+    eval --> gate
+    run --> reg
+    gate -- "active model" --> api
     bundles --> api
-    api --> traces[("Prediction traces<br/>SQLite")]
-    traces --> mon["Drift and performance monitoring"]
 ```
 
-Life of a `/predict` request: body size limit, API key and rate limit, input
-validation, model probability, optional calibration, OOD score and flag, trust
-decision; the trace, OOD result and trust decision are then saved in one
-transaction.
+| Package | Responsibility |
+|---|---|
+| `core_engine/data_pipeline` | Dataset schema, multi-file and incremental ingest, quality profiling, dataset manifest, record- and group-based splits |
+| `core_engine/features` | Standardization, preprocessing bundle, prepared batches |
+| `core_engine/ml_engine` | Models, training, evaluation report, calibration, abstention, Shapley and what-if, fairness and mitigation, robustness, drift, lineage, registry and promotion gate |
+| `core_engine/security` | Integrity manifests, OOD detection (Mahalanobis, kNN), rate limiting |
+| `core_engine/tracing` | Prediction trace store and database migrations |
+| `fastapi_boilerplate/app` | HTTP API: settings, access keys, input contract, structured logging |
+| `examples/` | Command-line tools for ingest, training, bundles and reports |
+| `benchmarks/` | Reproducible performance benchmarks |
+| `tests/` | Unit, integration and end-to-end tests |
+
+### Life of a prediction request
+
+1. The request body size is checked and the API key and rate limit are enforced.
+2. The input is validated against the model's input contract.
+3. The model returns a probability, which is calibrated if a calibration bundle is loaded.
+4. The OOD detector scores the input and flags it if it is out of distribution.
+5. A trust decision is made: `human_review` if the input is out of distribution,
+   otherwise `reliable`, `uncertain` or `abstain` depending on how far the
+   probability is from 0.5.
+6. The trace, OOD result and trust decision are saved in a single transaction.
 
 ## Documentation
 
