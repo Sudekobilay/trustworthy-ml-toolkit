@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from core_engine.security.integrity import sha256_file
 
@@ -35,9 +36,19 @@ def manifest_sha256(run_dir: Path) -> str:
 
 
 class ModelRegistry:
-    def __init__(self, path: Path, lock_timeout: float = 10.0) -> None:
+    def __init__(
+        self,
+        path: Path,
+        lock_timeout: float = 10.0,
+        promotion_gate: Any | None = None,
+    ) -> None:
+        """promotion_gate: object with ``check(sha, run_dir) -> GateResult``
+        (see promotion_gate.PromotionGate). None keeps the legacy ungated
+        behaviour; the CLI enables the gate by default.
+        """
         self.path = Path(path)
         self.lock_timeout = lock_timeout
+        self.promotion_gate = promotion_gate
 
     @property
     def lock_path(self) -> Path:
@@ -144,17 +155,60 @@ class ModelRegistry:
         )
         return sha
 
-    def promote(self, model_sha256: str, note: str = "") -> None:
-        with self._locked():
-            self._promote(model_sha256, note)
+    def promote(
+        self,
+        model_sha256: str,
+        note: str = "",
+        override_reason: str | None = None,
+    ) -> None:
+        """Promote; with a gate, failed checks need an explicit override reason.
 
-    def _promote(self, model_sha256: str, note: str) -> None:
+        An override is recorded in the event (``gate_override``) together with
+        the failures it bypassed.
+        """
+        with self._locked():
+            self._promote(model_sha256, note, override_reason)
+
+    def _promote(
+        self, model_sha256: str, note: str, override_reason: str | None = None
+    ) -> None:
         status = self._status(model_sha256)
         if status == "retired":
             raise RegistryError("Emekli model yayina alinamaz.")
         if status == "active":
             raise RegistryError("Model zaten aktif.")
-        self._append({"event": "promoted", "model_sha256": model_sha256, "note": note})
+        if override_reason is not None and not override_reason.strip():
+            raise RegistryError("Override icin bos olmayan bir gerekce gerekli.")
+        event: dict[str, object] = {
+            "event": "promoted",
+            "model_sha256": model_sha256,
+            "note": note,
+        }
+        if self.promotion_gate is not None:
+            run_dir = self._run_dir(model_sha256)
+            result = self.promotion_gate.check(model_sha256, run_dir)
+            event["gate"] = result.to_event()
+            if not result.passed:
+                if override_reason is None:
+                    raise RegistryError(
+                        "Promotion gate failed: " + "; ".join(result.failures)
+                        + ". Use an explicit override with a reason to bypass."
+                    )
+                event["gate_override"] = {
+                    "reason": override_reason.strip(),
+                    "failures": list(result.failures),
+                }
+        elif override_reason is not None:
+            event["gate_override"] = {"reason": override_reason.strip(), "failures": []}
+        self._append(event)
+
+    def _run_dir(self, model_sha256: str) -> Path:
+        for event in self.events():
+            if event["event"] == "registered" and event["model_sha256"] == model_sha256:
+                run_dir = event.get("run_dir")
+                if isinstance(run_dir, str) and run_dir:
+                    return Path(run_dir)
+        raise RegistryError("Kayitta run_dir yok; kapi kontrol edilemiyor.")
 
     def rollback(self, note: str = "") -> str:
         with self._locked():

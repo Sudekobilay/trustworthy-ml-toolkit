@@ -2,7 +2,8 @@
 
 Ornekler:
   python examples/model_registry.py register --run-dir artifacts/runs/<id> --note "..."
-  python examples/model_registry.py promote --sha <sha256>
+  python examples/model_registry.py promote --sha <sha256>   # gated
+  python examples/model_registry.py promote --sha <sha> --override-reason "..."
   python examples/model_registry.py rollback --note "..."
   python examples/model_registry.py list
 """
@@ -14,12 +15,14 @@ import sys
 from pathlib import Path
 
 from core_engine.ml_engine.artifacts import load_verified_artifacts
+from core_engine.ml_engine.promotion_gate import PromotionGate
 from core_engine.ml_engine.registry import ModelRegistry, RegistryError
 
 DEFAULT_REGISTRY = Path("artifacts/registry/events.jsonl")
+DEFAULT_REPORTS = Path("artifacts/reports")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -32,13 +35,33 @@ def main() -> int:
         command = commands.add_parser(name)
         command.add_argument("--sha", required=True)
         command.add_argument("--note", default="")
+        if name == "promote":
+            command.add_argument("--reports-root", type=Path, default=DEFAULT_REPORTS)
+            command.add_argument("--min-roc-auc", type=float, default=0.7)
+            command.add_argument("--max-ece", type=float, default=0.1)
+            command.add_argument("--max-fairness-gap", type=float, default=None)
+            command.add_argument("--gate-split", default="test")
+            command.add_argument(
+                "--override-reason",
+                default=None,
+                help="Bypass a failed gate; the reason is logged in the event.",
+            )
 
     rollback = commands.add_parser("rollback", help="Onceki aktif modele don")
     rollback.add_argument("--note", default="")
 
     commands.add_parser("list", help="Kayitli modelleri goster")
-    args = parser.parse_args()
-    registry = ModelRegistry(args.registry)
+    args = parser.parse_args(argv)
+    gate = None
+    if args.command == "promote":
+        gate = PromotionGate(
+            reports_root=args.reports_root,
+            min_roc_auc=args.min_roc_auc,
+            max_ece=args.max_ece,
+            max_fairness_gap=args.max_fairness_gap,
+            split=args.gate_split,
+        )
+    registry = ModelRegistry(args.registry, promotion_gate=gate)
 
     try:
         if args.command == "register":
@@ -47,7 +70,9 @@ def main() -> int:
             sha = registry.register(args.run_dir, note=args.note)
             print(f"KAYDEDILDI: {sha}")
         elif args.command == "promote":
-            registry.promote(args.sha, note=args.note)
+            registry.promote(
+                args.sha, note=args.note, override_reason=args.override_reason
+            )
             print(f"YAYINDA: {args.sha}")
         elif args.command == "rollback":
             previous = registry.active()

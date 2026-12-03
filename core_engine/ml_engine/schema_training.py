@@ -23,6 +23,7 @@ from core_engine.data_pipeline.ingested_dataset import IngestedParquetDataset
 from core_engine.data_pipeline.splitting import SplitConfig
 from core_engine.features.prepared_batches import prepared_batches
 from core_engine.features.standardization import StreamingStandardizer
+from core_engine.ml_engine.environment import environment_info
 from core_engine.ml_engine.models import TabularMLP
 from core_engine.ml_engine.training import run_epoch
 from core_engine.security.integrity import build_manifest
@@ -167,6 +168,7 @@ def train_from_dataset(
                 "numpy": version("numpy"),
                 "pyarrow": version("pyarrow"),
             },
+            "environment": environment_info(),
             "test_evaluated": False,
         }
         _write_json(run_directory / "report.json", report)

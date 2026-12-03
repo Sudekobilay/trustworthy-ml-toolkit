@@ -18,6 +18,7 @@ from core_engine.data_pipeline.dataset import (
 from core_engine.data_pipeline.splitting import SplitConfig
 from core_engine.features.prepared_batches import prepared_batches
 from core_engine.features.preprocessing_bundle import load_preprocessing_bundle
+from core_engine.ml_engine.environment import environment_info
 from core_engine.ml_engine.models import TabularMLP
 from core_engine.ml_engine.training import run_epoch
 
@@ -199,6 +200,7 @@ def main() -> None:
             "numpy": version("numpy"),
             "pyarrow": version("pyarrow"),
         },
+        "environment": environment_info(),
         "test_evaluated": False,
     }
 

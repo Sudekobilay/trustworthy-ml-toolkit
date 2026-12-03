@@ -18,6 +18,7 @@ from core_engine.ml_engine.calibration import (
     brier_score,
     expected_calibration_error,
 )
+from core_engine.ml_engine.environment import environment_info
 from core_engine.ml_engine.fairness import fairness_report
 from core_engine.ml_engine.ranking_metrics import average_precision, roc_auc
 from core_engine.ml_engine.registry import manifest_sha256
@@ -26,6 +27,52 @@ from core_engine.security.integrity import IntegrityError
 REPORT_NAME = "evaluation_report.json"
 SCHEMA_VERSION = 1
 MARGINS = (0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4)
+MIN_SLICE_SAMPLES = 30
+
+
+def slice_metrics(
+    probabilities: Sequence[float],
+    targets: Sequence[int],
+    values: Sequence[Hashable],
+    min_samples: int = MIN_SLICE_SAMPLES,
+) -> dict[str, dict[str, object]]:
+    """Per-value metrics of one categorical column.
+
+    ``n`` and ``positive_rate`` are always reported. A slice is ``reliable``
+    only when it has at least ``min_samples`` rows and both classes; otherwise
+    ROC-AUC, PR-AUC and ECE are ``None`` (Brier needs no minimum but is also
+    ``None`` below the threshold so unreliable numbers are not over-read).
+    """
+    if min_samples < 1:
+        raise ValueError("min_samples en az 1 olmali.")
+    if not (len(probabilities) == len(targets) == len(values)):
+        raise ValueError("Olasilik, etiket ve dilim sayilari esit olmali.")
+    buckets: dict[str, tuple[list[float], list[int]]] = {}
+    for prob, target, value in zip(probabilities, targets, values, strict=True):
+        probs, labels = buckets.setdefault(str(value), ([], []))
+        probs.append(float(prob))
+        labels.append(int(target))
+    result: dict[str, dict[str, object]] = {}
+    for key in sorted(buckets):
+        probs, labels = buckets[key]
+        n, positives = len(labels), sum(labels)
+        reliable = n >= min_samples and 0 < positives < n
+        entry: dict[str, object] = {
+            "n": n,
+            "positive_rate": positives / n,
+            "reliable": reliable,
+            "roc_auc": None,
+            "pr_auc": None,
+            "brier": None,
+            "ece": None,
+        }
+        if reliable:
+            entry["roc_auc"] = roc_auc(probs, labels)
+            entry["pr_auc"] = average_precision(probs, labels)
+            entry["brier"] = brier_score(np.array(probs), np.array(labels))
+            entry["ece"] = expected_calibration_error(np.array(probs), np.array(labels))
+        result[key] = entry
+    return result
 
 
 def split_metrics(
@@ -33,6 +80,8 @@ def split_metrics(
     targets: Sequence[int],
     groups: Sequence[Hashable],
     group_name: str = "category",
+    slices: Mapping[str, Sequence[Hashable]] | None = None,
+    min_slice_samples: int = MIN_SLICE_SAMPLES,
 ) -> dict[str, object]:
     """Tek bolum icin siralama, kalibrasyon, fairness ve kacinma olcumleri."""
     probs = [float(p) for p in probabilities]
@@ -41,6 +90,12 @@ def split_metrics(
         raise ValueError(
             "Olasilik, etiket ve grup sayilari esit ve sifirdan buyuk olmali."
         )
+
+    columns: dict[str, Sequence[Hashable]] = {group_name: list(groups)}
+    columns.update(slices or {})
+    for name, column in columns.items():
+        if len(column) != len(labels):
+            raise ValueError(f"Dilim sutunu uzunlugu uyusmuyor: {name}")
 
     predictions = [int(p >= 0.5) for p in probs]
     fair = fairness_report(list(groups), predictions, labels)
@@ -71,6 +126,13 @@ def split_metrics(
             }
             for point in selective_curve(probs, labels, MARGINS)
         ],
+        "slices": {
+            "min_samples": min_slice_samples,
+            "columns": {
+                name: slice_metrics(probs, labels, column, min_slice_samples)
+                for name, column in columns.items()
+            },
+        },
     }
 
 
@@ -89,6 +151,7 @@ def write_report(
         "model_sha256": model_sha256,
         "created_at_utc": datetime.now(UTC).isoformat(),
         "splits": dict(splits),
+        "environment": environment_info(),
     }
     path.write_text(
         json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8"
