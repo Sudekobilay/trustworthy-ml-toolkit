@@ -244,22 +244,44 @@ python examples/ingest_dataset.py --csv data/adult/adult.csv \
 In PowerShell, use a backtick (`` ` ``) instead of `\` for line continuation, or
 write each command on one line.
 
-#### Adult results (pending)
+#### Adult results
 
-Real Adult results are **pending**: the download could not be run in the
-environment where this section was written (network blocked), and no numbers are
-reported here. To produce them locally (PowerShell, one command per line):
+Measured on the user's machine (Windows, CPU) on 2026-12-03 with the commands
+below; numbers are copied from the printed evaluation report of run
+`tabular_4dlyd8bm` (10 epochs, seed 42). `adult.data` had SHA-256
+`5b00264637dbfec36bdeaab5676b0b309ff9eb788d63554ca0a249491c86603d`; ingest
+accepted all 32,561 rows (24 exact duplicates reported). The fairness group is
+`sex`, chosen automatically as the sensitive column whose smallest group is
+largest; `race` is reported as a slice.
+
+| Split | Count | ROC-AUC | PR-AUC | Brier | ECE | DP gap | EO gap |
+|---|---|---|---|---|---|---|---|
+| Validation | 4737 | 0.906 | 0.769 | 0.100 | 0.007 | 0.188 | 0.142 |
+| Test | 4905 | 0.900 | 0.753 | 0.107 | 0.018 | 0.179 | 0.104 |
+
+Abstention (predictions within the margin of 0.5 are withheld):
+
+| Split | Margin | Coverage | Accuracy |
+|---|---|---|---|
+| Validation | 0.1 | 0.909 | 0.887 |
+| Validation | 0.3 | 0.688 | 0.948 |
+| Test | 0.1 | 0.912 | 0.872 |
+| Test | 0.3 | 0.681 | 0.943 |
+
+The demographic parity and equalized odds gaps by `sex` are substantial; the
+model is not fairness-mitigated (see `examples/fairness_mitigation.py`).
+
+To reproduce (PowerShell, one command per line):
 
 ```powershell
-python examples/download_adult.py --out data/adult --print-sha256
-# compare the printed hash with an independent source, then pin it:
-$env:ADULT_SHA256 = "<expected-sha256>"
+$env:ADULT_SHA256 = "5b00264637dbfec36bdeaab5676b0b309ff9eb788d63554ca0a249491c86603d"
 python examples/download_adult.py --out data/adult
 python examples/ingest_dataset.py --csv data/adult/adult.csv --schema examples/adult_schema.json --out data/adult_ingested
 python examples/verify_dataset.py data/adult_ingested
 python examples/train_from_dataset.py --dataset data/adult_ingested --runs-root artifacts/runs --epochs 10
 # the previous command prints the run directory
 python examples/build_evaluation_report.py --run-dir artifacts/runs/<run>
+Remove-Item Env:ADULT_SHA256
 ```
 
 ## Training

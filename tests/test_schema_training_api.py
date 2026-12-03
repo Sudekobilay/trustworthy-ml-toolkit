@@ -90,7 +90,10 @@ def adult_run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
 
 
 # Download script ------------------------------------------------------------
-def test_download_script_rejects_wrong_or_missing_sha(tmp_path: Path) -> None:
+def test_download_script_rejects_wrong_or_missing_sha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ADULT_SHA256", raising=False)
     raw = tmp_path / "raw.data"
     raw.write_text(_raw_adult_rows(3), encoding="utf-8")
     out = tmp_path / "out"
