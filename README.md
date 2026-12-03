@@ -1,109 +1,238 @@
 # Trustworthy ML Toolkit
 
-**Prediction services that can be traced, explained, questioned and safely refused.**
+Tools for building machine learning prediction services that can be traced,
+explained, questioned and safely refused.
 
-A toolkit for building machine learning prediction services that know when not to answer.
-Every prediction comes with a trust decision, an out-of-distribution check,
-an exact explanation and a permanent trace of the model that produced it.
-
-<sub>Python 3.11+ &nbsp;·&nbsp; PyTorch &nbsp;·&nbsp; FastAPI &nbsp;·&nbsp; SQLite &nbsp;·&nbsp; 365 tests</sub>
-
----
-
-## Why this project?
-
-Most ML demos stop at a single accuracy score. Real prediction services need more:
+Most ML demos stop at a single accuracy score. This project covers what a real
+prediction service also needs:
 
 - **Can I trust this prediction?** Every response carries a trust decision
   (`reliable`, `uncertain`, `abstain`, `human_review`), not just a probability.
-- **Is this input like anything the model has seen?** Out-of-distribution
+- **Is this input like anything the model has seen?** Out-of-distribution (OOD)
   inputs are detected and flagged.
-- **Why did the model say that?** Exact Shapley values explain each prediction.
+- **Why did the model say that?** Exact Shapley values and what-if queries.
 - **Which model answered, and can I prove it?** Every request is stored with the
   SHA-256 of the model that produced it; artifacts are integrity-checked at startup.
-- **Is the world changing?** Drift monitoring compares live traffic with a saved
-  validation reference.
+- **Is the world changing?** Drift and labeled-performance monitoring compare live
+  traffic with a model-bound validation reference.
+- **Is the data what we think it is?** CSV data is ingested through a typed
+  dataset contract with a quality report and a hashed manifest.
+
+Python 3.11+, NumPy, PyArrow, PyTorch, FastAPI, SQLAlchemy (SQLite).
 
 ## Contents
 
-- [Features](#features)
 - [Architecture](#architecture)
-- [Quick start](#quick-start)
-- [API](#api)
-- [Results](#results)
+- [Installation](#installation)
+- [Data contract and ingest](#data-contract-and-ingest)
+- [Training](#training)
+- [Evaluation report](#evaluation-report)
+- [Reliability scripts](#reliability-scripts)
+- [Registry and promotion gate](#registry-and-promotion-gate)
+- [Running the API](#running-the-api)
+- [API endpoints](#api-endpoints)
+- [Configuration](#configuration)
+- [Security and privacy](#security-and-privacy)
 - [Design decisions](#design-decisions)
-- [Production notes](#production-notes)
-- [Project structure](#project-structure)
-- [Roadmap](#roadmap)
-- [Development](#development)
-
-## Features
-
-| Area | What it does | Status |
-|---|---|---|
-| Data pipeline | Batch-based Parquet access, reproducible train / validation / test splits, scaling fitted on train only | Done |
-| Models | PyTorch logistic regression baseline and tabular MLP with category embeddings | Done |
-| Integrity | SHA-256 manifest for every artifact; tampered files stop the service | Done |
-| Evaluation | ROC-AUC, PR-AUC, error analysis, tree-model comparison; validation and test report saved as a model-bound artifact | Done |
-| Calibration | Brier score, ECE; temperature scaling bound to the model and applied by the API | Done |
-| Explainability | Exact Shapley values (own implementation) and what-if queries, both served by the API | Done |
-| OOD detection | Mahalanobis distance with a quantile threshold | Done |
-| Trust policy | Abstention margins, configurable at startup | Done |
-| Fairness | Demographic parity and equalized odds by group | Done |
-| Model registry | Append-only: register, promote, retire, rollback | Done |
-| Traceability | SQLite traces with model hash, OOD result and trust decision | Done |
-| Drift | PSI of probabilities and OOD scores, OOD flag rate, against a model-bound reference (read-only) | Done |
-| API | FastAPI with API keys, rate limiting and body size limit | Done |
-| User interface | Client for predictions, explanations and monitoring | Planned |
+- [Testing and CI](#testing-and-ci)
+- [Known limitations](#known-limitations)
+- [License](#license)
 
 ## Architecture
 
+```text
+core_engine/              Python library
+  data_pipeline/          Dataset schema, CSV ingest, quality report, manifest,
+                          Parquet access, record- and group-based splitting
+  features/               Prepared batches, standardization, preprocessing bundle
+  ml_engine/              Models (logistic, tabular MLP), training, evaluation and
+                          evaluation report, calibration, abstention, Shapley and
+                          what-if, fairness and mitigation, robustness, drift,
+                          registry and promotion gate
+  security/               Integrity manifests, OOD detection (Mahalanobis, kNN)
+                          and thresholds, rate limiting
+  tracing/                Prediction trace store (SQLAlchemy, SQLite)
+fastapi_boilerplate/app/  FastAPI service: settings, access keys, input contract,
+                          JSON logging, endpoints
+examples/                 Command-line tools (ingest, train, bundles, reports)
+tests/                    pytest suite
+```
+
 ```mermaid
 flowchart LR
-    data[("Parquet data")] --> train["Training<br/>logistic / MLP"]
-    train --> run["Model artifacts<br/>+ integrity manifest"]
-    data --> ood["OOD bundle"]
-    data --> bg["Explanation background"]
-    data --> cal["Calibration bundle"]
-    data --> ref["Evaluation report<br/>drift reference"]
-    run --> reg["Model registry<br/>append-only"]
+    csv[("CSV + schema")] --> ingest["Ingest<br/>quality report + manifest"]
+    ingest --> train["Training<br/>logistic / MLP"]
+    train --> run["Run artifacts<br/>+ integrity manifest"]
+    run --> bundles["OOD / calibration / explain bundles<br/>evaluation report, drift reference"]
+    run --> reg["Model registry<br/>append-only, gated promotion"]
     reg -. "active model check" .-> api
     run --> api["FastAPI service"]
-    ood --> api
-    bg --> api
-    cal --> api
-    ref --> api
+    bundles --> api
     api --> traces[("Prediction traces<br/>SQLite")]
-    traces --> drift["Drift monitoring<br/>read-only"]
+    traces --> mon["Drift and performance monitoring"]
 ```
 
-**Life of a `/predict` request**
+Life of a `/predict` request: body size limit, API key and rate limit, input
+validation, model probability, optional calibration, OOD score and flag, trust
+decision; the trace, OOD result and trust decision are then saved in one
+transaction.
 
-```mermaid
-flowchart TD
-    req["POST /predict"] --> size["Body size limit"]
-    size --> auth["API key + rate limit"]
-    auth --> val["Input validation"]
-    val --> model["Model probability"]
-    model --> calib["Calibration (optional)"]
-    calib --> oodc["OOD score and flag"]
-    oodc --> trust["Trust decision<br/>reliable / uncertain / abstain / human_review"]
-    trust --> save["Save trace, OOD result and trust<br/>in one transaction"]
-    save --> resp["Response"]
-```
+## Installation
 
-## Quick start
+Requires Python 3.11 or newer. Base dependencies are NumPy and PyArrow; the rest
+are optional extras:
 
-Requires Python 3.11 or newer.
+| Extra | Contents |
+|---|---|
+| `ml` | PyTorch |
+| `trees` | scikit-learn (tree baselines for comparison) |
+| `dev` | pytest, pytest-cov, ruff |
+| `api` | FastAPI, Pydantic 2, Uvicorn, httpx2 |
+| `storage` | SQLAlchemy 2 (prediction trace store) |
+
+Linux / macOS:
 
 ```bash
 git clone https://github.com/Sudekobilay/trustworthy-ml-toolkit.git
 cd trustworthy-ml-toolkit
-python -m pip install -e ".[ml,trees,dev,api]"
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[ml,trees,dev,api,storage]"
 python -m pytest -q
 ```
 
-Start the API (after training a model and creating its artifacts):
+Windows PowerShell:
+
+```powershell
+git clone https://github.com/Sudekobilay/trustworthy-ml-toolkit.git
+cd trustworthy-ml-toolkit
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[ml,trees,dev,api,storage]"
+python -m pytest -q
+```
+
+On machines without a GPU, CPU-only PyTorch can be installed first with
+`python -m pip install torch --index-url https://download.pytorch.org/whl/cpu`
+(this is what CI does).
+
+## Data contract and ingest
+
+`core_engine/data_pipeline/schema.py` defines a `DatasetSchema`: a list of columns,
+each with a role (`numerical`, `categorical`, `target`, `id`, `sensitive`), a dtype,
+nullability, optional `min` / `max` ranges and the allowed categories. Exactly one
+target is required. `sensitive` columns are kept in the data for fairness analysis
+but are never model inputs.
+
+`examples/ingest_dataset.py` validates a CSV against a schema and writes an
+ingested dataset directory containing:
+
+- `<name>_v<version>.parquet`: the validated data
+- `schema.json`: the contract used
+- `quality_report.json`: per-column quality statistics
+- `dataset_manifest.json`: SHA-256 hashes of the files above
+
+Training verifies these hashes before reading the data
+(`examples/verify_dataset.py` checks them on demand).
+
+### Example: UCI Adult
+
+`examples/adult_schema.json` is a contract for the UCI Adult dataset.
+`examples/download_adult.py` downloads `adult.data`, verifies its SHA-256 and
+writes a clean CSV. The expected hash must be pinned by the caller with `--sha256`
+or the `ADULT_SHA256` environment variable; without it the script fails closed.
+To obtain the value once, run with `--print-sha256` on a trusted network, compare it
+with an independent source, then pin it.
+
+```bash
+# Print the hash of a fresh download (no conversion), then pin it
+python examples/download_adult.py --out data/adult --print-sha256
+python examples/download_adult.py --out data/adult --sha256 <expected-sha256>
+
+python examples/ingest_dataset.py --csv data/adult/adult.csv \
+    --schema examples/adult_schema.json --out data/adult_ingested
+```
+
+In PowerShell, use a backtick (`` ` ``) instead of `\` for line continuation, or
+write each command on one line.
+
+## Training
+
+Synthetic data (original demo pipeline, features `feature_1`, `feature_2`,
+`category_id`):
+
+```bash
+python examples/train_tabular.py
+```
+
+Schema-based training on an ingested dataset:
+
+```bash
+python examples/train_from_dataset.py --dataset data/adult_ingested \
+    --runs-root artifacts/runs --epochs 10 [--group-column <column>]
+```
+
+Other options: `--batch-size`, `--learning-rate`, `--seed`. With `--group-column`
+the data is split by that column so that no group spans train, validation and test.
+The `DatasetSchema`, its SHA-256 and the split group column are bound into the run's
+`report.json`, which `integrity_manifest.json` covers. The command prints the run
+directory.
+
+## Evaluation report
+
+```bash
+python examples/build_evaluation_report.py --run-dir artifacts/runs/<run>
+```
+
+Writes `artifacts/reports/<model>/evaluation_report.json`, bound to the model's
+manifest SHA-256; an existing report is never overwritten. It contains validation
+and test metrics (ROC-AUC, PR-AUC, Brier, ECE), per-slice metrics (each slice
+reports `n` and positive rate and is marked reliable only above a minimum sample
+count) and an `environment` block (Python, platform, key library versions, git
+commit). The API serves it at `/model/report`.
+
+## Reliability scripts
+
+All live in `examples/`, take `--run-dir` and write JSON outputs that are never
+overwritten. They do not change the served model.
+
+| Script | Purpose |
+|---|---|
+| `robustness_report.py` | Gaussian noise, missingness (train-mean imputation) and covariate shift on raw numeric features; metric deltas vs. clean data |
+| `compare_calibration.py` | Temperature, Platt and isotonic calibration fitted on validation, compared on test (ECE, Brier, log-loss) |
+| `compare_ood.py` | Raw Mahalanobis, standardized Mahalanobis and kNN distance; AUROC against synthetic shifted / noised samples |
+| `fairness_mitigation.py` | Group-specific thresholds fitted on validation (equal TPR or demographic parity within a tolerance), applied to test; accuracy, DP gap and EO gap before and after (`--group-column`, e.g. `sex`) |
+| `fairness_report.py` | Demographic parity and equalized odds by group |
+| `build_bound_calibration.py` | Model-bound temperature scaling bundle (for `ML_CALIBRATION_DIR`) |
+| `build_bound_ood.py` | Model-bound OOD bundle (for `ML_OOD_DIR`) |
+| `build_explanation_background.py` | Model-bound Shapley background sampled from train (for `ML_EXPLAIN_DIR`; `--size`, `--seed`) |
+| `build_drift_reference.py` | Model-bound drift reference from validation (for `ML_DRIFT_REFERENCE_DIR`; `--ood-dir`, optional `--calibration-dir`, `--with-features`) |
+| `drift_report.py` | Offline drift report from a trace database |
+
+For synthetic runs, `category_id` serves as the group column; it is not a
+demographic attribute and is used only for demonstration.
+
+## Registry and promotion gate
+
+The registry (`artifacts/registry/events.jsonl` by default) is append-only:
+register, promote, rollback, list.
+
+```bash
+python examples/model_registry.py register --run-dir artifacts/runs/<run> --note "..."
+python examples/model_registry.py promote --sha <sha256>
+python examples/model_registry.py promote --sha <sha256> --override-reason "..."
+python examples/model_registry.py rollback --note "..."
+python examples/model_registry.py list
+```
+
+`promote` is gated by the model's evaluation report: `--min-roc-auc` (default 0.7),
+`--max-ece` (default 0.1), optional `--max-fairness-gap`, checked on `--gate-split`
+(default `test`). A failed gate blocks promotion unless `--override-reason` is
+given; the reason is recorded in the registry event.
+
+## Running the API
+
+Linux / macOS:
 
 ```bash
 export ML_RUN_DIR=artifacts/runs/<run>
@@ -113,50 +242,18 @@ export ML_TRACE_READ_KEY=<another-random-key>
 python -m uvicorn fastapi_boilerplate.app.main:create_app --factory --port 8000
 ```
 
-### Configuration
+Windows PowerShell:
 
-| Variable | Required | Description |
-|---|---|---|
-| `ML_RUN_DIR` | yes | Model artifact directory |
-| `ML_TRACE_DB` | yes | SQLite file for prediction traces |
-| `ML_PREDICT_KEY` | yes | Key for `/predict`, `/explain` and `/what-if` (`X-Predict-Key`) |
-| `ML_TRACE_READ_KEY` | yes | Key for read endpoints (`X-Trace-Read-Key`); must differ from the predict key |
-| `ML_OOD_DIR` | no | OOD bundle; enables OOD flags |
-| `ML_EXPLAIN_DIR` | no | Explanation background; enables `/explain` |
-| `ML_CALIBRATION_DIR` | no | Calibration bundle; probabilities are calibrated |
-| `ML_REPORT_DIR` | no | Evaluation report; enables `/model/report` |
-| `ML_DRIFT_REFERENCE_DIR` | no | Drift reference; enables `/monitoring/drift` |
-| `ML_REGISTRY_PATH` | no | Registry file; the service starts only with the active model and serves `/registry` |
-| `ML_ABSTAIN_MARGIN` | no | Trust margin for abstaining (default 0.10) |
-| `ML_RELIABLE_MARGIN` | no | Trust margin for reliable predictions (default 0.30) |
-| `ML_PREDICTION_LIMIT`, `ML_PREDICTION_WINDOW_SECONDS` | no | Rate limit for prediction endpoints (default 60 per 60 s) |
-
-Every optional bundle, report and reference is bound to the model. If one belongs
-to another model, the service refuses to start.
-
-### End-to-end example: UCI Adult (ingest -> train -> serve)
-
-```bash
-# 1. Download adult.data and verify its SHA-256 (pin the value you trust;
-#    --print-sha256 shows the hash of a fresh download without converting).
-python examples/download_adult.py --out data/adult --sha256 <expected-sha256>
-
-# 2. Validate against the Adult contract -> Parquet + schema + quality report + manifest
-python examples/ingest_dataset.py --csv data/adult/adult.csv \
-    --schema examples/adult_schema.json --out data/adult_ingested
-
-# 3. Train; the DatasetSchema and its SHA-256 are bound into report.json
-#    (covered by integrity_manifest.json). race and sex are `sensitive`:
-#    kept in the data for fairness analysis, never model inputs.
-python examples/train_from_dataset.py --dataset data/adult_ingested
-
-# 4. Serve the printed run directory
-export ML_RUN_DIR=artifacts/runs/<run>
+```powershell
+$env:ML_RUN_DIR = "artifacts/runs/<run>"
+$env:ML_TRACE_DB = "$PWD/artifacts/traces/predictions.db"
+$env:ML_PREDICT_KEY = "<random-key>"
+$env:ML_TRACE_READ_KEY = "<another-random-key>"
 python -m uvicorn fastapi_boilerplate.app.main:create_app --factory --port 8000
 ```
 
-For a schema-bound model, request records use the schema's feature names and raw
-category values; unknown categories, out-of-range numbers, missing/extra fields
+For a schema-bound model, records use the schema's feature names and raw category
+values; unknown categories, out-of-range numbers and missing or extra fields
 (including sensitive columns) return 422:
 
 ```json
@@ -167,136 +264,117 @@ category values; unknown categories, out-of-range numbers, missing/extra fields
 ```
 
 `/what-if` takes `{"record": {...}, "feature": "education", "values": ["Masters"]}`.
-`/explain` needs an explanation background whose columns match the schema (one
-categorical feature), otherwise it returns 503. Models trained before schemas
-existed keep the original `feature_1` / `feature_2` / `category_id` format.
+Models trained on synthetic data keep the `feature_1` / `feature_2` / `category_id`
+format.
 
-## API
+## API endpoints
 
-| Method | Path | Description |
+| Method | Path | Auth header | Purpose |
+|---|---|---|---|
+| GET | `/health/live` | none | Liveness |
+| GET | `/health/ready` | none | Readiness (503 until the model is loaded) |
+| GET | `/model/info` | none | Loaded model metadata |
+| POST | `/predict` | `X-Predict-Key`, rate limited | Probabilities, OOD flag and trust decision for 1-128 records; every request is traced |
+| POST | `/what-if` | `X-Predict-Key`, rate limited | Change one feature to 1-32 values and see how the probability moves; not stored |
+| POST | `/explain` | `X-Predict-Key`, rate limited | Exact Shapley values for 1-8 records (needs `ML_EXPLAIN_DIR`) |
+| POST | `/feedback` | `X-Feedback-Key` | Attach the true label to a stored prediction record; the first label is final (409 on conflict, 404 if the record is unknown) |
+| GET | `/predictions` | `X-Trace-Read-Key` | Paginated stored predictions, newest first (`limit` 1-100) |
+| GET | `/predictions/{request_id}` | `X-Trace-Read-Key` | One stored trace, including model hash and trust decision |
+| GET | `/model/report` | `X-Trace-Read-Key` | Evaluation report of the loaded model (needs `ML_REPORT_DIR`) |
+| GET | `/registry` | `X-Trace-Read-Key` | Registered models and the active one (needs `ML_REGISTRY_PATH`) |
+| GET | `/monitoring/drift` | `X-Trace-Read-Key` | PSI of the last `last` (default 500) predictions against the drift reference; `reliable: false` below 100 records |
+| GET | `/monitoring/performance` | `X-Trace-Read-Key` | Accuracy, Brier and ECE on labeled records of the served model; `reliable: false` below 100 labeled records |
+
+If the key for an endpoint is not configured, the endpoint returns 503; a missing
+or wrong key returns 401; an exceeded rate limit returns 429 with `Retry-After`.
+Monitoring only uses predictions from the served model with the same calibration
+setting. What-if results show how the model behaves; they do not prove that the
+change would have that effect in the real world.
+
+## Configuration
+
+| Variable | Default | Description |
 |---|---|---|
-| GET | `/health/live`, `/health/ready` | Liveness and readiness |
-| GET | `/model/info` | Loaded model metadata |
-| POST | `/predict` | Probabilities, OOD flag and trust status; every request is traced |
-| POST | `/explain` | Exact Shapley values for up to 8 records |
-| POST | `/what-if` | Change one feature to 1-32 values and see how the probability moves; not stored |
-| GET | `/predictions` | Paginated list of stored predictions, newest first (read key) |
-| GET | `/predictions/{request_id}` | Stored trace, including model hash and trust decision (read key) |
-| GET | `/model/report` | Saved validation and test report of the loaded model (read key) |
-| GET | `/registry` | Registered models and the active one, read-only (read key) |
-| GET | `/monitoring/drift` | PSI of recent predictions against the validation reference (read key) |
+| `ML_RUN_DIR` | required | Model run directory |
+| `ML_TRACE_DB` | required | SQLite file for prediction traces |
+| `ML_PREDICT_KEY` | unset (endpoints return 503) | Key for `/predict`, `/what-if`, `/explain` |
+| `ML_TRACE_READ_KEY` | unset (endpoints return 503) | Key for read and monitoring endpoints |
+| `ML_FEEDBACK_KEY` | unset (endpoint returns 503) | Key for `/feedback` |
+| `ML_OOD_DIR` | unset | OOD bundle; enables OOD flags |
+| `ML_EXPLAIN_DIR` | unset | Explanation background; enables `/explain` |
+| `ML_CALIBRATION_DIR` | unset | Calibration bundle; probabilities are calibrated |
+| `ML_REPORT_DIR` | unset | Evaluation report; enables `/model/report` |
+| `ML_DRIFT_REFERENCE_DIR` | unset | Drift reference; enables `/monitoring/drift` |
+| `ML_REGISTRY_PATH` | unset | Registry file; the service starts only with the active model and serves `/registry` |
+| `ML_ABSTAIN_MARGIN` | `0.10` | Trust margin for abstaining |
+| `ML_RELIABLE_MARGIN` | `0.30` | Trust margin for reliable predictions; requires `0 <= abstain < reliable <= 0.5` |
+| `ML_PREDICTION_LIMIT` | `60` | Requests per window on prediction endpoints |
+| `ML_PREDICTION_WINDOW_SECONDS` | `60` | Rate limit window in seconds |
+| `ML_STORE_INPUTS` | `false` | Store raw input records (`true` / `false` / `1` / `0`) |
+| `ML_INPUT_RETENTION_DAYS` | unset | Retention period for stored inputs (positive integer), reported by `/monitoring/performance`; deletion is done by the purge script |
+| `ML_LOG_LEVEL` | `INFO` | Log level |
 
-`POST` endpoints use the predict key and the rate limit. What-if results show how
-the model behaves; they do not prove that the change would have that effect in the
-real world.
+Invalid values stop the service at startup. Every optional bundle, report and
+reference is bound to the model; if one belongs to another model, the service
+refuses to start.
 
-## Results
+## Security and privacy
 
-Model comparison on the validation split, synthetic data.
-
-| Model | Parameters | ROC-AUC | PR-AUC | Brier |
-|---|---|---|---|---|
-| MLP | 749 | **0.840** | **0.845** | **0.163** |
-| Random forest | - | 0.838 | 0.842 | 0.164 |
-| Decision tree | - | 0.821 | 0.813 | 0.172 |
-
-**Final evaluation of the served MLP**
-
-Generated by `examples/build_evaluation_report.py` and served by `/model/report`.
-The test split was used once, after all choices were made on validation.
-
-| Split | Records | ROC-AUC | PR-AUC | Brier | ECE |
-|---|---|---|---|---|---|
-| Validation | 14,774 | 0.840 | 0.845 | 0.163 | 0.008 |
-| Test | 14,994 | 0.834 | 0.845 | 0.166 | 0.011 |
-
-**Abstention trade-off (test split)**
-
-| Margin | Coverage | Accuracy on covered |
-|---|---|---|
-| 0.10 | 81.9 % | 79.5 % |
-| 0.30 | 43.3 % | 89.4 % |
-
-- The logistic baseline (7 parameters) performs about as well as the MLP.
-  All models reach the same ceiling, so the limit comes from the data.
-- Train, validation and test scores differ by about 0.01: no overfitting, and the
-  trust margins chosen on validation hold on the test split.
-- Fairness by category on the test split: demographic parity difference 0.283,
-  equalized odds difference 0.193. The toolkit reports these gaps; it does not
-  correct them.
-
-> The dataset is synthetic. These numbers show how the toolkit works,
-> not how a real model would perform.
+- **Separate keys.** Predict, trace-read and feedback keys must all differ; the
+  service refuses to start if two are equal. Keys are compared in constant time.
+- **Input storage is off by default.** Traces hold probabilities, OOD scores, trust
+  decisions and hashes, not features. With `ML_STORE_INPUTS=true`, inputs are
+  written to a separate `prediction_inputs` table.
+- **Retention purge.** `examples/purge_prediction_inputs.py --db <db> --days 30 --yes`
+  deletes only expired `prediction_inputs` rows, after backing up the database file.
+  Without `--yes` it only prints counts. It does not run automatically.
+- **Request IDs.** Every response carries `X-Request-ID`, including 500 errors, and
+  the same ID is written to the logs.
+- **JSON logs.** Application logs are single-line JSON with request ID and duration.
+- **Body limit.** Bodies larger than 1 MB (by `Content-Length`) are rejected with
+  413 before they are read. Chunked uploads without a length are not checked;
+  enforce a limit in a reverse proxy as well.
+- **No CORS.** No CORS middleware is configured; the API is meant to be called from
+  backends, not directly from browsers.
+- **Timeouts.** Not enforced inside the app; configure them in the ASGI server or a
+  reverse proxy.
+- **Fail closed.** Changed artifacts, an inactive registry model or invalid settings
+  stop the service at startup.
 
 ## Design decisions
 
-- **Trees are compared but not served.** They gave no improvement over the MLP,
-  and loading pickled models allows arbitrary code execution.
+- **Trees are compared but not served.** Loading pickled models allows arbitrary
+  code execution.
 - **Exact Shapley values instead of the SHAP library.** With few features, exact
   values are affordable and easier to verify in tests.
-- **Input features are not stored in traces.** Drift is measured on predictions
-  and OOD scores only, to keep personal data out of the database.
-- **Fail closed.** Changed artifacts, an inactive registry model or invalid trust
-  margins stop the service at startup instead of serving silently.
-- **Trust before accuracy.** The service may answer "abstain" or "human_review";
+- **Trust before accuracy.** The service may answer `abstain` or `human_review`;
   a refused prediction is better than a confident wrong one.
+- **Validation for choices, test for reporting.** Calibration, OOD and fairness
+  thresholds are fitted on validation and evaluated on test.
 
-## Production notes
-
-- Request bodies larger than 1 MB (by `Content-Length`) are rejected with 413
-  before they are read. Chunked uploads without a length are not checked by the
-  app; enforce a body limit in a reverse proxy as well.
-- Request timeouts are not enforced inside the app, because a running model call
-  cannot be safely interrupted in Python. Configure them in the ASGI server or a
-  reverse proxy (for example nginx `proxy_read_timeout`).
-- Drift monitoring needs real, varied traffic. With a few test requests its PSI
-  values are not meaningful; it reports `reliable: false` below 100 records.
-  Only predictions from the served model with the same calibration setting as the
-  reference are compared.
-
-## Project structure
-
-```text
-core_engine/            Python library
-  data_pipeline/        Parquet access and splitting
-  features/             Prepared batches and preprocessing
-  ml_engine/            Models, evaluation, explanation, registry, drift
-  security/             Integrity checks, OOD detection, rate limiting
-  tracing/              Prediction trace store (SQLite)
-fastapi_boilerplate/    FastAPI service
-examples/               Command-line tools
-tests/                  365 tests
-```
-
-## Roadmap
-
-- [x] Training, evaluation and calibration
-- [x] Explainability, OOD detection, trust policy, fairness
-- [x] Registry with rollback, traceability and drift monitoring
-- [x] FastAPI backend with reports, registry, what-if and drift endpoints
-- [ ] CORS and user interface
-- [ ] Controlled retraining, drift alerts and scheduling
-
-## Development
+## Testing and CI
 
 ```bash
 python -m pytest -q
 python -m ruff check .
 ```
 
-Command-line tools:
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull request:
+ruff and the full test suite on Ubuntu with Python 3.11 and 3.12 (3.12 with
+coverage for `core_engine` and `fastapi_boilerplate`), and on Windows with
+Python 3.12, using CPU-only PyTorch and all extras.
 
-```bash
-python examples/model_registry.py list
-python examples/model_registry.py rollback --note "reason"
-python examples/compare_trees.py --run-dir <run-dir>
-python examples/build_evaluation_report.py --run-dir <run-dir>
-python examples/build_drift_reference.py --run-dir <run-dir> --ood-dir <ood-dir> [--calibration-dir <cal-dir>]
-python examples/drift_report.py --run-dir <run-dir> --ood-dir <ood-dir> --db <traces.db>
-```
+## Known limitations
 
-A GitHub Actions workflow runs ruff and the full test suite on Python 3.11 and 3.12
-on every push.
+- `/explain` returns 503 for the Adult model: exact Shapley explanations support a
+  background with a single categorical feature, and Adult has several.
+- For endpoints validated against a dataset schema at runtime (`/predict`,
+  `/what-if`, `/explain`), the OpenAPI docs do not show the request body model.
+- Some older example scripts ignore the group split recorded by `--group-column`
+  and rebuild record-based splits.
+- The pipeline does not impute missing values; nulls in non-nullable columns are
+  rejected.
+- No license has been chosen yet.
 
 ## License
 
