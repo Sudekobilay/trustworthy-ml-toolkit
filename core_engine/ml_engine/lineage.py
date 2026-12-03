@@ -77,6 +77,27 @@ def compute_split_counts(
     return result
 
 
+def compute_split_counts_single_pass(
+    batches: Iterable[dict[str, Any]],
+    assign: Callable[[int], str],
+) -> dict[str, dict[str, object]]:
+    """Same result as :func:`compute_split_counts` from one pass over all rows.
+
+    ``assign`` maps a record id to its split name; the data is read once
+    instead of once per split.
+    """
+    ids: dict[str, list[int]] = {split: [] for split in SPLITS}
+    for batch in batches:
+        for value in batch["record_id"].tolist():
+            record_id = int(value)
+            ids[assign(record_id)].append(record_id)
+    result: dict[str, dict[str, object]] = {}
+    for split in SPLITS:
+        count, digest = ids_sha256(ids[split])
+        result[split] = {"count": count, "ids_sha256": digest}
+    return result
+
+
 def config_sha256(report: dict[str, Any]) -> str:
     """Hash of everything that configures training and splitting."""
     return canonical_sha256(
@@ -202,6 +223,38 @@ def _locate_dataset(dataset: dict[str, Any], data_root: Path | None) -> Path:
 def _recompute_split(
     report: dict[str, Any], dataset: dict[str, Any], location: Path
 ) -> dict[str, dict[str, object]]:
+    from core_engine.data_pipeline.splitting import RecordSplitter, SplitConfig
+
+    split_config = SplitConfig(**report["split_config"])
+    batch_size = int(report.get("training_config", {}).get("batch_size", 1024))
+    # Record split (no group column): read the data once, assign each id.
+    assign = RecordSplitter(split_config).assign
+    if dataset.get("kind") == "ingested":
+        from core_engine.data_pipeline.ingested_dataset import IngestedParquetDataset
+
+        group = report.get("split_group_column")
+        if group is None:
+            return compute_split_counts_single_pass(
+                IngestedParquetDataset(location, batch_size=batch_size),
+                assign,
+            )
+        return compute_split_counts(
+            lambda s: IngestedParquetDataset(
+                location, batch_size=batch_size, split=s,  # type: ignore[arg-type]
+                split_config=split_config, group_column=group,
+            )
+        )
+    from core_engine.data_pipeline.dataset import SyntheticParquetDataset
+
+    return compute_split_counts_single_pass(
+        SyntheticParquetDataset(location, batch_size=batch_size), assign
+    )
+
+
+def _recompute_split_per_split(
+    report: dict[str, Any], dataset: dict[str, Any], location: Path
+) -> dict[str, dict[str, object]]:
+    """Reference implementation: one full read per split (used by tests)."""
     from core_engine.data_pipeline.splitting import SplitConfig
 
     split_config = SplitConfig(**report["split_config"])
@@ -209,11 +262,11 @@ def _recompute_split(
     if dataset.get("kind") == "ingested":
         from core_engine.data_pipeline.ingested_dataset import IngestedParquetDataset
 
-        group = report.get("split_group_column")
         return compute_split_counts(
             lambda s: IngestedParquetDataset(
                 location, batch_size=batch_size, split=s,  # type: ignore[arg-type]
-                split_config=split_config, group_column=group,
+                split_config=split_config,
+                group_column=report.get("split_group_column"),
             )
         )
     from core_engine.data_pipeline.dataset import SyntheticParquetDataset

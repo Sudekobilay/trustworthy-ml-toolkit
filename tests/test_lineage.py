@@ -300,3 +300,18 @@ def test_synthetic_parquet_lineage(saved_run: Path, tmp_path: Path) -> None:
     shutil.move(str(source), moved / "synthetic.parquet")
     assert verify_lineage(saved_run)["status"] == "unverifiable"
     assert verify_lineage(saved_run, moved)["status"] == "ok"
+
+
+def test_single_pass_split_recompute_matches_per_split(
+    lineage_env: dict[str, Path],
+) -> None:
+    from core_engine.ml_engine.lineage import (
+        _recompute_split,
+        _recompute_split_per_split,
+    )
+
+    report = load_verified_artifacts(lineage_env["run"]).report
+    dataset = report["lineage"]["dataset"]
+    fast = _recompute_split(report, dataset, lineage_env["dataset"])
+    slow = _recompute_split_per_split(report, dataset, lineage_env["dataset"])
+    assert fast == slow == report["lineage"]["split"]["splits"]
