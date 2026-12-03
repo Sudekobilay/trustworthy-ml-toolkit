@@ -41,6 +41,17 @@ values; unknown categories, out-of-range numbers and missing or extra fields
 Models trained on synthetic data keep the `feature_1` / `feature_2` / `category_id`
 format.
 
+## Life of a prediction request
+
+1. The request body size is checked and the API key and rate limit are enforced.
+2. The input is validated against the model's input contract.
+3. The model returns a probability, which is calibrated if a calibration bundle is loaded.
+4. The OOD detector scores the input and flags it if it is out of distribution.
+5. A trust decision is made: `human_review` if the input is out of distribution,
+   otherwise `reliable`, `uncertain` or `abstain` depending on how far the
+   probability is from 0.5.
+6. The trace, OOD result and trust decision are saved in a single transaction.
+
 ## API endpoints
 
 | Method | Path | Auth header | Purpose |

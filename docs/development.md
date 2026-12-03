@@ -83,3 +83,19 @@ Python 3.12, using CPU-only PyTorch, all extras and the pinned constraints. A
   a refused prediction is better than a confident wrong one.
 - **Validation for choices, test for reporting.** Calibration, OOD and fairness
   thresholds are fitted on validation and evaluated on test.
+
+## Known limitations
+
+- The prediction rate limit is an in-memory sliding window inside one process.
+  It is not shared between Uvicorn workers, containers or replicas, and resets on
+  restart (there is no Redis or other shared store). Run one worker per
+  container (as the image does) or enforce limits at a gateway.
+- The trace store is a single SQLite file: run one writer container per volume.
+- `/explain` returns 503 for the Adult model: exact Shapley explanations support a
+  background with a single categorical feature, and Adult has several.
+- For endpoints validated against a dataset schema at runtime (`/predict`,
+  `/what-if`, `/explain`), the OpenAPI docs do not show the request body model.
+- Some older example scripts ignore the group split recorded by `--group-column`
+  and rebuild record-based splits.
+- The pipeline does not impute missing values; nulls in non-nullable columns are
+  rejected.
