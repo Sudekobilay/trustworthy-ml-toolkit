@@ -192,6 +192,27 @@ The `DatasetSchema`, its SHA-256 and the split group column are bound into the r
 `report.json`, which `integrity_manifest.json` covers. The command prints the run
 directory.
 
+## Data lineage
+
+Every training run (`train_from_dataset` and `examples/train_tabular.py`)
+embeds a lineage record in `report.json` (so `integrity_manifest.json`
+covers it; no new run file). The chain is: model artifact (manifest SHA-256,
+the registry id) <- training config hash + `preprocessing.json` hash <- split
+record (algorithm, seed, group column, per-split count and an
+order-independent SHA-256 of record ids) <- dataset (Parquet, schema and
+source-file SHA-256).
+
+```bash
+python -m core_engine.ml_engine.lineage show   --run-dir artifacts/runs/<id> [--json]
+python -m core_engine.ml_engine.lineage verify --run-dir artifacts/runs/<id> [--data-root data/ingested/adult]
+```
+
+`verify` recomputes every link (manifest, dataset files, schema, split ids)
+and exits 0 (all OK), 1 (names the first broken link) or 2 (dataset files
+not available: unverifiable). The registry (`list`, `GET /registry`) and
+`GET /model/info` show a `lineage` summary (dataset/schema/split hashes)
+only for runs that have one; older runs are unchanged.
+
 ## Evaluation report
 
 ```bash

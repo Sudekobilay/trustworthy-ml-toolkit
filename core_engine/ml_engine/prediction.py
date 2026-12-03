@@ -10,6 +10,7 @@ import torch
 from numpy.typing import NDArray
 
 from core_engine.ml_engine.artifacts import load_verified_artifacts
+from core_engine.ml_engine.lineage import lineage_summary
 
 
 class TabularPredictor:
@@ -30,6 +31,8 @@ class TabularPredictor:
         self._feature_names = tuple(artifacts.report["feature_names"])
         # Şemayla eğitilmiş modellerde girdi sözleşmesi; eski modellerde None.
         self.schema = artifacts.schema
+        # Veri soy kaydı özeti; eski modellerde None.
+        self.lineage = lineage_summary(artifacts.report)
         self._model_type = artifacts.report["model_type"]
         self._parameter_count = sum(
             parameter.numel() for parameter in self._model.parameters()

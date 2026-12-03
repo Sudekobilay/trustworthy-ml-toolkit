@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from core_engine.ml_engine.lineage import read_run_lineage_summary
 from core_engine.security.integrity import sha256_file
 
 _SHA = re.compile(r"^[0-9a-f]{64}$")
@@ -112,13 +113,19 @@ class ModelRegistry:
         return events
 
     def models(self) -> dict[str, dict[str, object]]:
-        """sha -> {run_id, status}; status: registered, active, inactive, retired."""
+        """sha -> {run_id, status[, lineage]}.
+
+        status: registered, active, inactive, retired. ``lineage`` (dataset,
+        schema and split hashes) is present only for events that recorded it.
+        """
         models: dict[str, dict[str, object]] = {}
         active: str | None = None
         for event in self.events():
             sha = str(event["model_sha256"])
             if event["event"] == "registered":
                 models[sha] = {"run_id": event.get("run_id"), "status": "registered"}
+                if isinstance(event.get("lineage"), dict):
+                    models[sha]["lineage"] = event["lineage"]
             elif event["event"] == "promoted":
                 if active is not None:
                     models[active]["status"] = "inactive"
@@ -144,15 +151,17 @@ class ModelRegistry:
         sha = manifest_sha256(run_dir)
         if sha in self.models():
             raise RegistryError("Bu model zaten kayitli.")
-        self._append(
-            {
-                "event": "registered",
-                "model_sha256": sha,
-                "run_id": Path(run_dir).name,
-                "run_dir": str(Path(run_dir).resolve()),
-                "note": note,
-            }
-        )
+        event: dict[str, object] = {
+            "event": "registered",
+            "model_sha256": sha,
+            "run_id": Path(run_dir).name,
+            "run_dir": str(Path(run_dir).resolve()),
+            "note": note,
+        }
+        lineage = read_run_lineage_summary(Path(run_dir))
+        if lineage is not None:
+            event["lineage"] = lineage
+        self._append(event)
         return sha
 
     def promote(

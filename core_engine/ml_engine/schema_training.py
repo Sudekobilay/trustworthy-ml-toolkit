@@ -4,7 +4,8 @@ The run directory has the same three integrity-checked files as the
 synthetic runs (``model_state.pt``, ``preprocessing.json``, ``report.json``)
 so every existing loader and bundle keeps working. The DatasetSchema is
 embedded in ``report.json`` (``dataset_schema`` + ``dataset_schema_sha256``)
-and is therefore covered by ``integrity_manifest.json``.
+and is therefore covered by ``integrity_manifest.json``; so is the data
+lineage record (``report["lineage"]``, see ``lineage.py``).
 """
 
 from __future__ import annotations
@@ -25,6 +26,11 @@ from core_engine.data_pipeline.splitting import SplitConfig
 from core_engine.features.prepared_batches import prepared_batches
 from core_engine.features.standardization import StreamingStandardizer
 from core_engine.ml_engine.environment import environment_info
+from core_engine.ml_engine.lineage import (
+    build_lineage,
+    compute_split_counts,
+    dataset_lineage_from_manifest,
+)
 from core_engine.ml_engine.models import TabularMLP
 from core_engine.ml_engine.training import run_epoch
 from core_engine.security.integrity import build_manifest
@@ -178,6 +184,27 @@ def train_from_dataset(
         if group_column is not None:
             report["split_group_column"] = group_column
             report["split_algorithm"] = GROUP_SPLIT_ALGORITHM
+        # Lineage lives inside report.json so integrity_manifest.json covers it.
+        split_record = {
+            "algorithm": GROUP_SPLIT_ALGORITHM
+            if group_column is not None
+            else "record-split-v1",
+            "seed": split_config.seed,
+            "ratios": [
+                split_config.train_ratio,
+                split_config.validation_ratio,
+                split_config.test_ratio,
+            ],
+            "group_column": group_column,
+            "record_id": training.id_name or "row_index",
+            "splits": compute_split_counts(dataset),
+        }
+        report["lineage"] = build_lineage(
+            report,
+            run_directory / "preprocessing.json",
+            dataset_lineage_from_manifest(Path(dataset_dir), training.manifest),
+            split_record,
+        )
         _write_json(run_directory / "report.json", report)
         _write_json(
             run_directory / "integrity_manifest.json",

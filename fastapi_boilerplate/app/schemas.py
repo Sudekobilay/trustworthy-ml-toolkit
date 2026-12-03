@@ -117,6 +117,14 @@ class PredictionResponse(BaseModel):
     trust: TrustResponse | None = None
 
 
+class LineageSummary(BaseModel):
+    """Modelin eğitildiği veri sürümünün özetleri."""
+
+    dataset_sha256: str | None = None
+    schema_sha256: str | None = None
+    split_sha256: str | None = None
+
+
 class ModelInfoResponse(BaseModel):
     """Servisin kullandığı modelin temel bilgileri."""
 
@@ -132,6 +140,8 @@ class ModelInfoResponse(BaseModel):
     schema_name: str | None = None
     schema_version: int | None = None
     schema_sha256: str | None = None
+    # Yalnızca veri soy kaydı (lineage) olan modellerde dolu.
+    lineage: LineageSummary | None = None
 
 
 class PredictionTraceResponse(BaseModel):

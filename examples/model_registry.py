@@ -87,6 +87,13 @@ def main(argv: list[str] | None = None) -> int:
                 print("Kayitli model yok.")
             for sha, info in models.items():
                 print(f"{info['status']:10s} {info['run_id']}  {sha}")
+                lineage = info.get("lineage")
+                if isinstance(lineage, dict):
+                    print(
+                        f"{'':10s} dataset={lineage.get('dataset_sha256')} "
+                        f"schema={lineage.get('schema_sha256')} "
+                        f"split={lineage.get('split_sha256')}"
+                    )
     except RegistryError as error:
         print(f"HATA: {error}", file=sys.stderr)
         return 1

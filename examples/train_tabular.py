@@ -19,6 +19,11 @@ from core_engine.data_pipeline.splitting import SplitConfig
 from core_engine.features.prepared_batches import prepared_batches
 from core_engine.features.preprocessing_bundle import load_preprocessing_bundle
 from core_engine.ml_engine.environment import environment_info
+from core_engine.ml_engine.lineage import (
+    build_lineage,
+    compute_split_counts,
+    dataset_lineage_from_parquet,
+)
 from core_engine.ml_engine.models import TabularMLP
 from core_engine.ml_engine.training import run_epoch
 
@@ -203,6 +208,33 @@ def main() -> None:
         "environment": environment_info(),
         "test_evaluated": False,
     }
+
+    # Veri soy kaydı (lineage) rapora gömülür; check_integrity.py ile
+    # oluşturulan manifest bu kaydı da kapsar.
+    report["lineage"] = build_lineage(
+        report,
+        preprocessing_copy,
+        dataset_lineage_from_parquet(data_path),
+        {
+            "algorithm": "record-split-v1",
+            "seed": split_config.seed,
+            "ratios": [
+                split_config.train_ratio,
+                split_config.validation_ratio,
+                split_config.test_ratio,
+            ],
+            "group_column": None,
+            "record_id": "record_id",
+            "splits": compute_split_counts(
+                lambda s: SyntheticParquetDataset(
+                    data_path,
+                    batch_size=batch_size,
+                    split=s,  # type: ignore[arg-type]
+                    split_config=split_config,
+                )
+            ),
+        },
+    )
 
     # Rapor en son yazılır. Başarısız kayıtta tamamlanmış bir deney
     # raporu bulunmayacağından eksik çıktı ayırt edilebilir.

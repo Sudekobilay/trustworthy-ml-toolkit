@@ -370,6 +370,9 @@ def create_app() -> FastAPI:
             info["schema_name"] = contract.schema.name
             info["schema_version"] = contract.schema.version
             info["schema_sha256"] = contract.schema.schema_sha256
+        lineage = getattr(predictor, "lineage", None)
+        if lineage is not None:
+            info["lineage"] = lineage
         return ModelInfoResponse(artifact_id=app.state.artifact_id, **info)
 
     @app.post(
@@ -822,7 +825,13 @@ def create_app() -> FastAPI:
             "active_model_sha256": active,
             "serving_model_sha256": app.state.model_sha256,
             "models": [
-                {"model_sha256": sha, "run_id": info["run_id"], "status": info["status"]}
+                {
+                    "model_sha256": sha,
+                    "run_id": info["run_id"],
+                    "status": info["status"],
+                    # Yalnızca soy kaydı (lineage) olan modellerde.
+                    **({"lineage": info["lineage"]} if "lineage" in info else {}),
+                }
                 for sha, info in models.items()
             ],
         }
