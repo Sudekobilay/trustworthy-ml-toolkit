@@ -191,6 +191,28 @@ reports `n` and positive rate and is marked reliable only above a minimum sample
 count) and an `environment` block (Python, platform, key library versions, git
 commit). The API serves it at `/model/report`.
 
+### Results
+
+Taken from the evaluation report of the current synthetic-data model (manifest
+SHA-256 `b1e08109...f8a5b`, created 2026-12-02). The fairness group is the
+synthetic `category_id`, not a demographic attribute.
+
+| Split | Count | ROC-AUC | PR-AUC | Brier | ECE | DP gap | EO gap |
+|---|---|---|---|---|---|---|---|
+| Validation | 14774 | 0.840 | 0.845 | 0.163 | 0.008 | 0.263 | 0.180 |
+| Test | 14994 | 0.834 | 0.845 | 0.166 | 0.011 | 0.283 | 0.193 |
+
+Abstention on the test split (predictions with a probability within the margin
+of 0.5 are withheld):
+
+| Margin | Coverage | Accuracy |
+|---|---|---|
+| 0.0 | 1.000 | 0.753 |
+| 0.1 | 0.819 | 0.795 |
+| 0.2 | 0.635 | 0.841 |
+| 0.3 | 0.433 | 0.894 |
+| 0.4 | 0.213 | 0.945 |
+
 ## Reliability scripts
 
 All live in `examples/`, take `--run-dir` and write JSON outputs that are never
