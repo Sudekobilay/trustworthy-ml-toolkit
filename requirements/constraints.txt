@@ -1,0 +1,54 @@
+# Pinned, tested versions for Docker and CI (pip install -c requirements/constraints.txt ...).
+# Generated from a resolved install of .[api,storage,ml,trees,dev] for Linux x86_64,
+# Python 3.11 and 3.12 (versions that differ carry environment markers).
+# torch and its CUDA/NVIDIA/triton wheels are omitted on purpose: CI and Docker
+# install CPU-only torch from download.pytorch.org first (see TORCH_VERSION).
+# Regenerate: see README "Dependency pinning". pyproject.toml keeps the loose ranges.
+
+alembic==1.20.1
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+cloudpickle==3.1.3
+coverage==7.18.0
+fastapi==0.165.0
+filelock==4.3.2
+fsspec==2026.9.0
+h11==0.16.0
+httpcore2==2.17.0
+httpx2==2.17.0
+idna==3.20
+iniconfig==2.3.1
+Jinja2==3.1.6
+joblib==1.6.0
+Mako==1.4.3
+MarkupSafe==3.0.4
+mpmath==1.3.0
+narwhals==2.30.0
+networkx==3.6.1 ; python_version < "3.12"
+networkx==3.7 ; python_version >= "3.12"
+numpy==2.4.6 ; python_version < "3.12"
+numpy==2.5.5 ; python_version >= "3.12"
+opentelemetry-api==1.45.3
+packaging==26.4
+pluggy==1.7.0
+pyarrow==26.0.1
+pydantic==2.14.4
+pydantic_core==2.50.5
+Pygments==2.21.0
+pytest==9.2.0
+pytest-cov==7.1.0
+ruff==0.17.6
+scikit-learn==1.9.1
+scipy==1.17.1 ; python_version < "3.12"
+scipy==1.18.1 ; python_version >= "3.12"
+setuptools==84.2.1
+SQLAlchemy==2.1.9
+starlette==1.10.0
+sympy==1.14.0
+threadpoolctl==3.8.0
+truststore==0.10.5
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+uvicorn==0.55.0

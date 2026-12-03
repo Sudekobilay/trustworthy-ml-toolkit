@@ -38,7 +38,9 @@ def test_legacy_db_gets_version_and_rows_untouched(tmp_path: Path) -> None:
     store.save(request_id, "model-v1", [0.2, 0.8])
     store.close()
     with sqlite3.connect(path) as conn:
+        # Gercek bir Alembic oncesi (v1) veritabani: iki tablo da yok.
         conn.execute("DROP TABLE schema_version")
+        conn.execute("DROP TABLE alembic_version")
         before = conn.execute("SELECT * FROM prediction_traces").fetchall()
 
     store = PredictionTraceStore(path)
@@ -66,6 +68,8 @@ def test_older_version_is_upgraded(tmp_path: Path) -> None:
     path = tmp_path / "t.db"
     PredictionTraceStore(path).close()
     with sqlite3.connect(path) as conn:
+        # Alembic oncesi, eski surum damgali veritabani.
         conn.execute("UPDATE schema_version SET version = 1")
+        conn.execute("DROP TABLE alembic_version")
     PredictionTraceStore(path).close()
     assert _version(path) == [(1, SCHEMA_VERSION)]

@@ -32,10 +32,14 @@ api = [
     "fastapi",
     "pydantic>=2,<3",
     "uvicorn",
-    "httpx2"
+    # starlette>=1.x TestClient imports httpx2 (httpx is deprecated fallback).
+    "httpx2",
+    # The API opens the trace store at startup, so it needs storage deps.
+    "trustworthy-ml-toolkit[storage]",
 ]
 storage = [
-    "sqlalchemy>=2.0,<3"
+    "sqlalchemy>=2.0,<3",
+    "alembic>=1.13,<2"
 ]
 
 [tool.setuptools.packages.find]
@@ -47,9 +51,15 @@ include = [
     "fastapi_boilerplate.*",
 ]
 
+[tool.setuptools.package-data]
+"core_engine.tracing.migrations" = ["script.py.mako"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = [
+    "integration: starts a real uvicorn server subprocess (deselect with -m 'not integration')",
+]
 
 [tool.ruff]
 line-length = 88

@@ -1,0 +1,37 @@
+# docker compose up --build   (copy .env.example to .env and fill in the keys first)
+services:
+  api:
+    build:
+      context: .
+      args:
+        TORCH_SPEC: ${TORCH_SPEC:-torch}
+    image: trustworthy-ml-api:local
+    env_file: .env
+    environment:
+      # Paths inside the container; the run directory is mounted read-only.
+      ML_RUN_DIR: /artifacts/runs/${ML_RUN_NAME:?set ML_RUN_NAME in .env}
+      ML_TRACE_DB: /data/traces/predictions.db
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - ${ARTIFACTS_DIR:-./artifacts}:/artifacts:ro
+      - trace-db:/data/traces
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=4).status == 200 else 1)"
+      interval: 30s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  trace-db:

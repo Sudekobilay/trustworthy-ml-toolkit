@@ -87,8 +87,8 @@ are optional extras:
 | `ml` | PyTorch |
 | `trees` | scikit-learn (tree baselines for comparison) |
 | `dev` | pytest, pytest-cov, ruff |
-| `api` | FastAPI, Pydantic 2, Uvicorn, httpx2 |
-| `storage` | SQLAlchemy 2 (prediction trace store) |
+| `api` | FastAPI, Pydantic 2, Uvicorn, httpx2 (Starlette's `TestClient` backend); pulls in `storage` |
+| `storage` | SQLAlchemy 2 and Alembic (prediction trace store and its migrations) |
 
 Linux / macOS:
 
@@ -115,6 +115,20 @@ python -m pytest -q
 On machines without a GPU, CPU-only PyTorch can be installed first with
 `python -m pip install torch --index-url https://download.pytorch.org/whl/cpu`
 (this is what CI does).
+
+### Dependency pinning
+
+`pyproject.toml` keeps compatible ranges; `requirements/constraints.txt` pins the
+tested versions (Linux x86_64, Python 3.11 and 3.12; torch is installed
+separately from the CPU index). CI and the Docker image install with it:
+
+```bash
+python -m pip install -c requirements/constraints.txt -e ".[ml,trees,dev,api,storage]"
+```
+
+To refresh it, resolve the extras for each supported Python version (for example
+`pip install --dry-run --report` with `--python-version 3.11` / `3.12`), keep the
+versions that differ behind `python_version` markers, and run the full suite.
 
 ## Data contract and ingest
 
@@ -289,6 +303,63 @@ values; unknown categories, out-of-range numbers and missing or extra fields
 Models trained on synthetic data keep the `feature_1` / `feature_2` / `category_id`
 format.
 
+### Docker
+
+The image (`Dockerfile`) runs the API with Uvicorn (`--factory`, one worker) as a
+non-root user (uid 10001), with CPU-only PyTorch and versions pinned by
+`requirements/constraints.txt`. No keys are baked into the image.
+`docker-compose.yml` mounts the artifacts directory read-only at `/artifacts`
+and keeps the trace database in the named volume `trace-db` (`/data/traces`);
+the container root filesystem is read-only.
+
+```bash
+cp .env.example .env          # set ML_RUN_NAME and the ML_*_KEY values
+docker compose up --build -d
+docker compose ps             # STATUS should become "healthy"
+curl -fsS http://127.0.0.1:8000/health/live
+curl -fsS http://127.0.0.1:8000/health/ready
+```
+
+Without Compose:
+
+```bash
+docker build -t trustworthy-ml-api .
+docker volume create trace-db
+docker run -d --name trustworthy-ml-api -p 8000:8000 --read-only --tmpfs /tmp \
+  -v "$PWD/artifacts:/artifacts:ro" -v trace-db:/data/traces \
+  -e ML_RUN_DIR=/artifacts/runs/<run> --env-file .env trustworthy-ml-api
+```
+
+Optional bundles take container paths (`ML_OOD_DIR=/artifacts/...`). If you use
+`ML_REGISTRY_PATH`, mount the registry file from a writable location. The image
+health check calls `/health/live`; CI builds the image and smoke-tests
+`/health/live`, `/health/ready` and `/predict`.
+
+### Trace database migrations
+
+The trace database schema is managed with Alembic
+(`core_engine/tracing/migrations`). The baseline revision `0001_baseline`
+reproduces the pre-Alembic schema (`schema_version` 2) exactly. It upgrades an
+empty database, a legacy (v1) database without the later columns, or a v2
+database without deleting or changing existing rows; on a v2 database it only
+stamps the revision. All steps run in one `BEGIN IMMEDIATE` transaction, so a
+failed upgrade leaves the file unchanged.
+
+The API (and `PredictionTraceStore`) upgrades the database automatically at
+startup. A database whose `schema_version` or Alembic revision is newer than the
+code is refused and left untouched. To run or check migrations by hand
+(back up the file first):
+
+```bash
+python -m core_engine.tracing.migrate upgrade --db artifacts/traces/predictions.db
+python -m core_engine.tracing.migrate current --db artifacts/traces/predictions.db
+python -m core_engine.tracing.migrate check   --db artifacts/traces/predictions.db  # exit 1 if not at head
+docker compose exec api python -m core_engine.tracing.migrate check --db /data/traces/predictions.db
+```
+
+Migrations are forward-only: there is no downgrade; to roll back, restore the
+backup.
+
 ## API endpoints
 
 | Method | Path | Auth header | Purpose |
@@ -379,14 +450,26 @@ refuses to start.
 ```bash
 python -m pytest -q
 python -m ruff check .
+python -m pytest -q -m "not integration"   # skip the real-uvicorn end-to-end test
 ```
+
+`tests/test_e2e_uvicorn.py` starts a real Uvicorn process on a free port with a
+temporary model and database and runs predict, feedback, `/monitoring/performance`
+and `/predictions` over HTTP. It is skipped when Uvicorn is not installed.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull request:
 ruff and the full test suite on Ubuntu with Python 3.11 and 3.12 (3.12 with
 coverage for `core_engine` and `fastapi_boilerplate`), and on Windows with
-Python 3.12, using CPU-only PyTorch and all extras.
+Python 3.12, using CPU-only PyTorch, all extras and the pinned constraints. A
+`docker` job builds the image and smoke-tests the running container.
 
 ## Known limitations
+
+- The prediction rate limit is an in-memory sliding window inside one process.
+  It is not shared between Uvicorn workers, containers or replicas, and resets on
+  restart (there is no Redis or other shared store). Run one worker per
+  container (as the image does) or enforce limits at a gateway.
+- The trace store is a single SQLite file: run one writer container per volume.
 
 - `/explain` returns 503 for the Adult model: exact Shapley explanations support a
   background with a single categorical feature, and Adult has several.

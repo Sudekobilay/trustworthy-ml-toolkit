@@ -22,9 +22,7 @@ from sqlalchemy import (
     create_engine,
     delete,
     func,
-    inspect,
     select,
-    text,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
@@ -276,19 +274,28 @@ def _validate_trust(
 #       OOD/trust/feedback/input tabloları, sonradan eklenen nullable sütunlar).
 #       Tablosu olmayan eski veritabanları v1 kabul edilir.
 #   v2: schema_version tablosu eklendi (yalnızca ek; diğer tablolar aynı).
-# Kod sürümünden yeni bir veritabanı açılmaz (fail-closed); sürüm asla düşürülmez.
-SCHEMA_VERSION = 2
+# Şema artık Alembic migration'larıyla yönetilir (core_engine/tracing/migrations,
+# baseline = v2). Kod sürümünden yeni bir veritabanı açılmaz (fail-closed).
+from core_engine.tracing.migrate import (  # noqa: E402
+    SCHEMA_VERSION,
+    SchemaVersionError,
+    upgrade_database,
+)
 
-
-class SchemaVersionError(RuntimeError):
-    """Veritabanı şeması bu kodun desteklediğinden daha yeni."""
+__all__ = [
+    "SCHEMA_VERSION",
+    "FeedbackConflictError",
+    "FeedbackTargetNotFoundError",
+    "PredictionTraceStore",
+    "SchemaVersionError",
+]
 
 
 class PredictionTraceStore:
     """Her işlemde ayrı oturum kullanan yerel kayıt deposu.
 
-    create_all ilk tabloları oluşturur; mevcut şemayı migrate etmez.
-    Şema değişikliklerini ileride migration sistemiyle yöneteceğiz.
+    Açılışta şema Alembic migration'larıyla head'e yükseltilir
+    (bkz. core_engine.tracing.migrate); mevcut satırlara dokunulmaz.
     """
 
     def __init__(self, database_path: str | Path) -> None:
@@ -301,126 +308,12 @@ class PredictionTraceStore:
         )
         self._sessions = sessionmaker(bind=self._engine)
 
-        # Hiçbir şeyi değiştirmeden önce sürümü kontrol et (fail-closed).
+        # Şemayı Alembic ile head'e yükselt (atomik; daha yeni şemayı reddeder).
         try:
-            self._check_schema_version()
-            Base.metadata.create_all(self._engine)
-            self._add_missing_columns()
-            self.schema_version = self._ensure_schema_version()
+            self.schema_version = upgrade_database(path)
         except BaseException:
             self._engine.dispose()
             raise
-
-    def _read_schema_version(self) -> int | None:
-        if not inspect(self._engine).has_table("schema_version"):
-            return None
-        with self._engine.connect() as connection:
-            value = connection.execute(
-                text("SELECT MAX(version) FROM schema_version")
-            ).scalar()
-        return None if value is None else int(value)
-
-    def _check_schema_version(self) -> None:
-        stored = self._read_schema_version()
-        if stored is not None and stored > SCHEMA_VERSION:
-            raise SchemaVersionError(
-                f"Veritabanı şema sürümü {stored}, bu kod en fazla "
-                f"{SCHEMA_VERSION} destekliyor; daha yeni bir sürümle açın."
-            )
-
-    def _ensure_schema_version(self) -> int:
-        """schema_version tablosunu oluştur/yükselt; asla düşürme."""
-        now = datetime.now(timezone.utc).isoformat()
-        with self._engine.begin() as connection:
-            connection.execute(
-                text(
-                    "CREATE TABLE IF NOT EXISTS schema_version ("
-                    "id INTEGER PRIMARY KEY CHECK (id = 1), "
-                    "version INTEGER NOT NULL, "
-                    "updated_at_utc VARCHAR(40) NOT NULL)"
-                )
-            )
-            stored = connection.execute(
-                text("SELECT version FROM schema_version WHERE id = 1")
-            ).scalar()
-            if stored is None:
-                connection.execute(
-                    text(
-                        "INSERT INTO schema_version (id, version, updated_at_utc) "
-                        "VALUES (1, :v, :t)"
-                    ),
-                    {"v": SCHEMA_VERSION, "t": now},
-                )
-                return SCHEMA_VERSION
-            stored = int(stored)
-            if stored > SCHEMA_VERSION:
-                raise SchemaVersionError(
-                    f"Veritabanı şema sürümü {stored}, bu kod en fazla "
-                    f"{SCHEMA_VERSION} destekliyor."
-                )
-            if stored < SCHEMA_VERSION:
-                connection.execute(
-                    text(
-                        "UPDATE schema_version SET version = :v, updated_at_utc = :t "
-                        "WHERE id = 1 AND version < :v"
-                    ),
-                    {"v": SCHEMA_VERSION, "t": now},
-                )
-            return SCHEMA_VERSION
-
-    def _add_missing_columns(self) -> None:
-        """Eski veritabanına yeni sütunları veri silmeden ekle.
-
-        create_all var olan tabloya sütun eklemez. Bu küçük adım,
-        yalnızca eksik ve boş bırakılabilir (nullable) sütunu ekler.
-        Kayıtlara dokunmaz; eski satırlarda değer NULL olur.
-        """
-        columns = {
-            column["name"]
-            for column in inspect(self._engine).get_columns(
-                "prediction_ood_evaluations"
-            )
-        }
-
-        trace_columns = {
-            column["name"]
-            for column in inspect(self._engine).get_columns("prediction_traces")
-        }
-        if "model_sha256" not in trace_columns:
-            with self._engine.begin() as connection:
-                connection.execute(
-                    text(
-                        "ALTER TABLE prediction_traces "
-                        "ADD COLUMN model_sha256 VARCHAR(64)"
-                    )
-                )
-
-        if "calibration_sha256" not in trace_columns:
-            with self._engine.begin() as connection:
-                connection.execute(
-                    text(
-                        "ALTER TABLE prediction_traces "
-                        "ADD COLUMN calibration_sha256 VARCHAR(64)"
-                    )
-                )
-
-        # Performans/drift sorguları için; var olan satırları değiştirmez.
-        with self._engine.begin() as connection:
-            connection.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS ix_prediction_traces_model_created "
-                    "ON prediction_traces (model_sha256, created_at_utc)"
-                )
-            )
-
-        if "bundle_sha256" not in columns:
-            with self._engine.begin() as connection:
-                connection.execute(
-                    text(
-                        "ALTER TABLE prediction_ood_evaluations "
-                        "ADD COLUMN bundle_sha256 VARCHAR(64)"
-                    )
-                )
 
     def save(
         self,
