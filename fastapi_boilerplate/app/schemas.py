@@ -3,7 +3,15 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+)
 
 
 class PredictionRecord(BaseModel):
@@ -28,6 +36,40 @@ class PredictionRequest(BaseModel):
     records: Annotated[
         list[PredictionRecord],
         Field(min_length=1, max_length=128),
+    ]
+
+
+# Şemayla eğitilmiş modellerde kayıt alanları modelin veri şemasından gelir;
+# alan adı, tür, aralık ve kategori kontrolü input_contract modülündedir.
+SchemaValue = StrictBool | StrictInt | StrictFloat | StrictStr
+SchemaRecord = dict[str, SchemaValue]
+
+
+class SchemaPredictionRequest(BaseModel):
+    """Şemalı model için 1–128 kayıt."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    records: Annotated[list[SchemaRecord], Field(min_length=1, max_length=128)]
+
+
+class SchemaExplanationRequest(BaseModel):
+    """Şemalı model için 1–8 kayıt."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    records: Annotated[list[SchemaRecord], Field(min_length=1, max_length=8)]
+
+
+class SchemaWhatIfRequest(BaseModel):
+    """Şemalı model için what-if: özellik adı şemadan doğrulanır."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    record: SchemaRecord
+    feature: Annotated[str, Field(min_length=1, max_length=256)]
+    values: Annotated[
+        list[StrictInt | StrictFloat | StrictStr], Field(min_length=1, max_length=32)
     ]
 
 
@@ -85,6 +127,11 @@ class ModelInfoResponse(BaseModel):
     parameter_count: int
     output: str
     calibrated: bool
+    # Yalnızca şemayla eğitilmiş modellerde dolu.
+    categorical_features: list[str] | None = None
+    schema_name: str | None = None
+    schema_version: int | None = None
+    schema_sha256: str | None = None
 
 
 class PredictionTraceResponse(BaseModel):
@@ -175,7 +222,8 @@ class WhatIfRequest(BaseModel):
 
 
 class WhatIfPointResponse(BaseModel):
-    value: float
+    # Şemalı modelde kategorik değerler kaynak verideki gibi (ör. metin) döner.
+    value: float | str
     probability: Annotated[float, Field(ge=0, le=1)]
     change: float
 
@@ -187,7 +235,7 @@ class WhatIfResponse(BaseModel):
 
     artifact_id: str
     feature: str
-    original_value: float
+    original_value: float | str
     original_probability: Annotated[float, Field(ge=0, le=1)]
     calibrated: bool
     points: list[WhatIfPointResponse]

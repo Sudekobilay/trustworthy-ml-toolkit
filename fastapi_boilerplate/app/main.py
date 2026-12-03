@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import os
@@ -13,6 +14,7 @@ from uuid import UUID, uuid4
 
 import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -45,6 +47,7 @@ from fastapi_boilerplate.app.access import (
     require_prediction_access,
     require_trace_read_access,
 )
+from fastapi_boilerplate.app.input_contract import SchemaContract, parse_model
 from fastapi_boilerplate.app.logging_setup import (
     REQUEST_ID_HEADER,
     accept_request_id,
@@ -63,6 +66,9 @@ from fastapi_boilerplate.app.schemas import (
     PredictionResponse,
     PredictionTraceResponse,
     RecordExplanation,
+    SchemaExplanationRequest,
+    SchemaPredictionRequest,
+    SchemaWhatIfRequest,
     TrustResponse,
     WhatIfPointResponse,
     WhatIfRequest,
@@ -92,6 +98,23 @@ def _log_fields(
         "status_code": status_code,
         "duration_ms": round((time.perf_counter() - started) * 1000, 2),
     }
+
+
+async def _json_body(request: Request) -> object:
+    """Ham JSON gövdesi; doğrulama yüklü modelin sözleşmesine göre yapılır."""
+    raw = await request.body()
+    if not raw:
+        raise RequestValidationError(
+            [{"type": "missing", "loc": ("body",), "msg": "Field required",
+              "input": None}]
+        )
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise RequestValidationError(
+            [{"type": "json_invalid", "loc": ("body", 0),
+              "msg": "JSON decode error", "input": {}}]
+        ) from None
 
 
 def create_app() -> FastAPI:
@@ -178,6 +201,9 @@ def create_app() -> FastAPI:
         )
 
         app.state.predictor = predictor
+        # Şemalı modelde istek alanları şemadan; eski modelde sabit biçim.
+        schema = getattr(predictor, "schema", None)
+        app.state.contract = SchemaContract(schema) if schema is not None else None
         app.state.ood_bundle = ood_bundle
         app.state.explain_background = background
         app.state.calibration = calibration
@@ -195,6 +221,7 @@ def create_app() -> FastAPI:
             yield
         finally:
             app.state.predictor = None
+            app.state.contract = None
             app.state.ood_bundle = None
             app.state.explain_background = None
             app.state.calibration = None
@@ -212,6 +239,7 @@ def create_app() -> FastAPI:
     )
 
     app.state.predictor = None
+    app.state.contract = None
     app.state.ood_bundle = None
     app.state.explain_background = None
     app.state.calibration = None
@@ -318,7 +346,12 @@ def create_app() -> FastAPI:
             "artifact_id": app.state.artifact_id,
         }
 
-    @app.get("/model/info", response_model=ModelInfoResponse)
+    # Şema alanları eski modellerde yanıta hiç eklenmez (geriye uyumluluk).
+    @app.get(
+        "/model/info",
+        response_model=ModelInfoResponse,
+        response_model_exclude_none=True,
+    )
     def model_info() -> ModelInfoResponse:
         """Yüklenen modelin temel bilgilerini göster."""
         predictor = app.state.predictor
@@ -331,6 +364,12 @@ def create_app() -> FastAPI:
 
         info = predictor.describe()
         info["calibrated"] = app.state.calibration is not None
+        contract = app.state.contract
+        if contract is not None:
+            info["categorical_features"] = list(contract.categorical_names)
+            info["schema_name"] = contract.schema.name
+            info["schema_version"] = contract.schema.version
+            info["schema_sha256"] = contract.schema.schema_sha256
         return ModelInfoResponse(artifact_id=app.state.artifact_id, **info)
 
     @app.post(
@@ -338,8 +377,46 @@ def create_app() -> FastAPI:
         response_model=PredictionResponse,
         dependencies=[Depends(enforce_prediction_limit)],
     )
-    def predict(payload: PredictionRequest) -> PredictionResponse:
+    def predict(body: object = Depends(_json_body)) -> PredictionResponse:
         """Tahmini ve varsa OOD uyarısını üret; tahmini kalıcı kaydet."""
+        contract = app.state.contract
+        if contract is None:
+            payload = parse_model(PredictionRequest, body)
+            feature_names = list(NUMERICAL_INPUT_FIELDS)
+            numerical = np.array(
+                [
+                    [getattr(record, name) for name in NUMERICAL_INPUT_FIELDS]
+                    for record in payload.records
+                ],
+                dtype=np.float64,
+            )
+            categorical = np.array(
+                [
+                    [getattr(record, name) for name in CATEGORICAL_INPUT_FIELDS]
+                    for record in payload.records
+                ],
+                dtype=np.int64,
+            )
+            stored_inputs = [
+                {
+                    "numerical": {
+                        name: getattr(record, name) for name in NUMERICAL_INPUT_FIELDS
+                    },
+                    "categorical": {
+                        name: getattr(record, name)
+                        for name in CATEGORICAL_INPUT_FIELDS
+                    },
+                }
+                for record in payload.records
+            ]
+        else:
+            schema_payload = parse_model(SchemaPredictionRequest, body)
+            encoded = contract.encode_records(schema_payload.records)
+            feature_names = list(contract.numerical_names)
+            numerical = encoded.numerical
+            categorical = encoded.categorical
+            stored_inputs = encoded.stored
+
         predictor = app.state.predictor
         store = app.state.trace_store
         ood_bundle = app.state.ood_bundle
@@ -349,20 +426,6 @@ def create_app() -> FastAPI:
                 status_code=503,
                 detail="Servis hazır değil.",
             )
-
-        feature_names = ["feature_1", "feature_2"]
-
-        numerical = np.array(
-            [
-                [record.feature_1, record.feature_2]
-                for record in payload.records
-            ],
-            dtype=np.float64,
-        )
-        categorical = np.array(
-            [[record.category_id] for record in payload.records],
-            dtype=np.int64,
-        )
 
         # Yanlış sütun sırası bir sunucu yapılandırma problemidir.
         if (
@@ -452,23 +515,7 @@ def create_app() -> FastAPI:
                 calibration_sha256=(
                     None if calibration is None else calibration.bundle_sha256
                 ),
-                inputs=(
-                    [
-                        {
-                            "numerical": {
-                                name: getattr(record, name)
-                                for name in NUMERICAL_INPUT_FIELDS
-                            },
-                            "categorical": {
-                                name: getattr(record, name)
-                                for name in CATEGORICAL_INPUT_FIELDS
-                            },
-                        }
-                        for record in payload.records
-                    ]
-                    if app.state.store_inputs
-                    else None
-                ),
+                inputs=stored_inputs if app.state.store_inputs else None,
             )
         except SQLAlchemyError as error:
             logger.warning(
@@ -490,13 +537,17 @@ def create_app() -> FastAPI:
         response_model=WhatIfResponse,
         dependencies=[Depends(enforce_prediction_limit)],
     )
-    def what_if_query(payload: WhatIfRequest) -> WhatIfResponse:
+    def what_if_query(body: object = Depends(_json_body)) -> WhatIfResponse:
         """Bir özellik değişseydi tahmin nasıl değişirdi? (kayıt tutulmaz)"""
+        contract = app.state.contract
+        if contract is not None:
+            return _schema_what_if(contract, parse_model(SchemaWhatIfRequest, body))
+        payload = parse_model(WhatIfRequest, body)
         predictor = app.state.predictor
         if predictor is None:
             raise HTTPException(status_code=503, detail="Servis hazır değil.")
 
-        feature_names = ["feature_1", "feature_2"]
+        feature_names = list(NUMERICAL_INPUT_FIELDS)
         if payload.feature == "category_id" and any(
             value != int(value) or not 0 <= value <= 3 for value in payload.values
         ):
@@ -520,10 +571,10 @@ def create_app() -> FastAPI:
         try:
             result = what_if(
                 predict,
-                [record.feature_1, record.feature_2],
+                [getattr(record, name) for name in NUMERICAL_INPUT_FIELDS],
                 record.category_id,
                 feature_names,
-                "category_id",
+                CATEGORICAL_INPUT_FIELDS[0],
                 payload.feature,
                 payload.values,
             )
@@ -556,18 +607,83 @@ def create_app() -> FastAPI:
             ],
         )
 
+    def _schema_what_if(
+        contract: SchemaContract, payload: SchemaWhatIfRequest
+    ) -> WhatIfResponse:
+        """Şemalı model: özellik ve değerler modelin veri şemasından doğrulanır."""
+        predictor = app.state.predictor
+        if predictor is None:
+            raise HTTPException(status_code=503, detail="Servis hazır değil.")
+        numerical, categorical, original_value = contract.what_if_rows(
+            payload.record, payload.feature, payload.values
+        )
+        calibration = app.state.calibration
+        try:
+            probabilities = predictor.predict_proba(
+                numerical, categorical, feature_names=contract.numerical_names
+            )
+            if calibration is not None:
+                probabilities = calibrate_probabilities(
+                    calibration.scaler, probabilities
+                )
+        except (ValueError, TypeError) as error:
+            logger.warning(
+                "handled_error",
+                extra={
+                    "request_id": current_request_id.get(),
+                    "error_type": type(error).__name__,
+                },
+            )
+            raise HTTPException(
+                status_code=422,
+                detail="Girdiler model tarafından işlenemedi.",
+            ) from error
+        values = np.asarray(probabilities, dtype=np.float64).reshape(-1)
+        original = float(values[0])
+        return WhatIfResponse(
+            artifact_id=app.state.artifact_id,
+            feature=payload.feature,
+            original_value=original_value,
+            original_probability=original,
+            calibrated=calibration is not None,
+            points=[
+                WhatIfPointResponse(
+                    value=value, probability=float(p), change=float(p) - original
+                )
+                for value, p in zip(payload.values, values[1:], strict=True)
+            ],
+        )
+
     @app.post(
         "/explain",
         response_model=ExplanationResponse,
         dependencies=[Depends(enforce_prediction_limit)],
     )
-    def explain(payload: ExplanationRequest) -> ExplanationResponse:
+    def explain(body: object = Depends(_json_body)) -> ExplanationResponse:
         """Tahminleri tam Shapley değerleriyle açıkla; kayıt tutulmaz.
 
         Her kayıt için 2^3 = 8 alt küme x arka plan boyutu kadar model
         çağrısı yapılır. Bu yüzden istek başına en fazla 8 kayıt kabul edilir
         ve istek tahmin kotasından düşer.
         """
+        contract = app.state.contract
+        if contract is None:
+            payload = parse_model(ExplanationRequest, body)
+            numerical = np.array(
+                [
+                    [getattr(record, name) for name in NUMERICAL_INPUT_FIELDS]
+                    for record in payload.records
+                ],
+                dtype=np.float64,
+            )
+            categories = [record.category_id for record in payload.records]
+        else:
+            encoded = contract.encode_records(
+                parse_model(SchemaExplanationRequest, body).records
+            )
+            numerical = encoded.numerical
+            categories = [int(row[0]) for row in encoded.categorical]
+
         predictor = app.state.predictor
         background = app.state.explain_background
         ood_bundle = app.state.ood_bundle
@@ -582,12 +698,18 @@ def create_app() -> FastAPI:
             )
 
         feature_names = list(background.feature_names)
-        numerical = np.array(
-            [[record.feature_1, record.feature_2] for record in payload.records],
-            dtype=np.float64,
-        )
+        # Tam Shapley açıklaması tek kategorik sütunu destekler; şemalı
+        # modelde arka plan paketi şemanın sütunlarıyla birebir eşleşmeli.
+        if contract is not None and (
+            feature_names != contract.numerical_names
+            or contract.categorical_names != [background.category_name]
+        ):
+            raise HTTPException(
+                status_code=503,
+                detail="Açıklama arka planı modelin veri şemasıyla uyumsuz.",
+            )
 
-        flags: list[bool | None] = [None] * len(payload.records)
+        flags: list[bool | None] = [None] * len(categories)
         if ood_bundle is not None:
             if ood_bundle.feature_names != tuple(feature_names):
                 raise HTTPException(
@@ -600,15 +722,15 @@ def create_app() -> FastAPI:
         explanations = []
         base_value = 0.0
         try:
-            for values, record, flag in zip(
-                numerical, payload.records, flags, strict=True
+            for values, category, flag in zip(
+                numerical, categories, flags, strict=True
             ):
                 result = explain_tabular(
                     predictor,
                     feature_names,
                     background.category_name,
                     values,
-                    record.category_id,
+                    category,
                     background.numerical,
                     background.categories,
                 )

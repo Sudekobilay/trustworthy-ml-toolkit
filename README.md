@@ -134,6 +134,43 @@ python -m uvicorn fastapi_boilerplate.app.main:create_app --factory --port 8000
 Every optional bundle, report and reference is bound to the model. If one belongs
 to another model, the service refuses to start.
 
+### End-to-end example: UCI Adult (ingest -> train -> serve)
+
+```bash
+# 1. Download adult.data and verify its SHA-256 (pin the value you trust;
+#    --print-sha256 shows the hash of a fresh download without converting).
+python examples/download_adult.py --out data/adult --sha256 <expected-sha256>
+
+# 2. Validate against the Adult contract -> Parquet + schema + quality report + manifest
+python examples/ingest_dataset.py --csv data/adult/adult.csv \
+    --schema examples/adult_schema.json --out data/adult_ingested
+
+# 3. Train; the DatasetSchema and its SHA-256 are bound into report.json
+#    (covered by integrity_manifest.json). race and sex are `sensitive`:
+#    kept in the data for fairness analysis, never model inputs.
+python examples/train_from_dataset.py --dataset data/adult_ingested
+
+# 4. Serve the printed run directory
+export ML_RUN_DIR=artifacts/runs/<run>
+python -m uvicorn fastapi_boilerplate.app.main:create_app --factory --port 8000
+```
+
+For a schema-bound model, request records use the schema's feature names and raw
+category values; unknown categories, out-of-range numbers, missing/extra fields
+(including sensitive columns) return 422:
+
+```json
+{"records": [{"age": 39, "workclass": "State-gov", "fnlwgt": 77516,
+  "education": "Bachelors", "education_num": 13, "marital_status": "Never-married",
+  "occupation": "Adm-clerical", "relationship": "Not-in-family", "capital_gain": 2174,
+  "capital_loss": 0, "hours_per_week": 40, "native_country": "United-States"}]}
+```
+
+`/what-if` takes `{"record": {...}, "feature": "education", "values": ["Masters"]}`.
+`/explain` needs an explanation background whose columns match the schema (one
+categorical feature), otherwise it returns 503. Models trained before schemas
+existed keep the original `feature_1` / `feature_2` / `category_id` format.
+
 ## API
 
 | Method | Path | Description |

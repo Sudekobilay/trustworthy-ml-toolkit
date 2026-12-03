@@ -9,6 +9,7 @@ from typing import Any
 
 import torch
 
+from core_engine.data_pipeline.schema import DatasetSchema, SchemaError
 from core_engine.features.standardization import StreamingStandardizer
 from core_engine.ml_engine.models import TabularMLP
 from core_engine.security.integrity import IntegrityError, verify_manifest
@@ -21,6 +22,30 @@ class LoadedArtifacts:
     model: TabularMLP
     scaler: StreamingStandardizer
     report: dict[str, Any]
+    # Eski (şemasız) deneylerde None.
+    schema: DatasetSchema | None = None
+
+
+def _bound_schema(report: dict[str, Any], config: dict) -> DatasetSchema | None:
+    """Rapora gömülü veri şemasını doğrula; şema yoksa None döndür."""
+    if "dataset_schema" not in report and "dataset_schema_sha256" not in report:
+        return None
+    try:
+        schema = DatasetSchema.from_dict(report.get("dataset_schema"))
+    except SchemaError as error:
+        raise ValueError(f"Rapordaki veri şeması geçersiz: {error}") from error
+    if schema.schema_sha256 != report.get("dataset_schema_sha256"):
+        raise ValueError("Veri şeması SHA-256 özeti eşleşmiyor.")
+    numerical = [c.name for c in schema.numerical_features]
+    categorical = [c.name for c in schema.categorical_features]
+    if report.get("feature_names") != numerical:
+        raise ValueError("Sayısal özellikler veri şemasıyla eşleşmiyor.")
+    if report.get("categorical_feature_names") != categorical:
+        raise ValueError("Kategorik özellikler veri şemasıyla eşleşmiyor.")
+    cardinalities = [len(c.categories or ()) for c in schema.categorical_features]
+    if config.get("categorical_cardinalities") != cardinalities:
+        raise ValueError("Kategori sayıları veri şemasıyla eşleşmiyor.")
+    return schema
 
 
 def _resolve_local_file(directory: Path, filename: object) -> Path:
@@ -85,6 +110,8 @@ def load_artifacts(run_directory: str | Path) -> LoadedArtifacts:
     if not isinstance(feature_names, list):
         raise ValueError("Sayısal özellik adları liste olmalıdır.")
 
+    schema = _bound_schema(report, config)
+
     weights_path = _resolve_local_file(directory, files.get("weights"))
     preprocessing_path = _resolve_local_file(
         directory,
@@ -115,7 +142,9 @@ def load_artifacts(run_directory: str | Path) -> LoadedArtifacts:
         if not torch.isfinite(parameter).all().item():
             raise ValueError("Model ağırlıklarında sonlu olmayan değer var.")
 
-    return LoadedArtifacts(model=model, scaler=scaler, report=report)
+    return LoadedArtifacts(
+        model=model, scaler=scaler, report=report, schema=schema
+    )
 
 def load_verified_artifacts(
     run_directory: str | Path,

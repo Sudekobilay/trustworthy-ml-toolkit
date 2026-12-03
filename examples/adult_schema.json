@@ -1,0 +1,254 @@
+{
+  "format_version": 1,
+  "name": "adult",
+  "version": 1,
+  "columns": [
+    {
+      "name": "age",
+      "role": "numerical",
+      "dtype": "int",
+      "nullable": false,
+      "min": 0,
+      "max": 120,
+      "categories": null
+    },
+    {
+      "name": "workclass",
+      "role": "categorical",
+      "dtype": "string",
+      "nullable": false,
+      "min": null,
+      "max": null,
+      "categories": [
+        "Private",
+        "Self-emp-not-inc",
+        "Self-emp-inc",
+        "Federal-gov",
+        "Local-gov",
+        "State-gov",
+        "Without-pay",
+        "Never-worked",
+        "?"
+      ]
+    },
+    {
+      "name": "fnlwgt",
+      "role": "numerical",
+      "dtype": "int",
+      "nullable": false,
+      "min": 0,
+      "max": null,
+      "categories": null
+    },
+    {
+      "name": "education",
+      "role": "categorical",
+      "dtype": "string",
+      "nullable": false,
+      "min": null,
+      "max": null,
+      "categories": [
+        "Bachelors",
+        "Some-college",
+        "11th",
+        "HS-grad",
+        "Prof-school",
+        "Assoc-acdm",
+        "Assoc-voc",
+        "9th",
+        "7th-8th",
+        "12th",
+        "Masters",
+        "1st-4th",
+        "10th",
+        "Doctorate",
+        "5th-6th",
+        "Preschool"
+      ]
+    },
+    {
+      "name": "education_num",
+      "role": "numerical",
+      "dtype": "int",
+      "nullable": false,
+      "min": 1,
+      "max": 16,
+      "categories": null
+    },
+    {
+      "name": "marital_status",
+      "role": "categorical",
+      "dtype": "string",
+      "nullable": false,
+      "min": null,
+      "max": null,
+      "categories": [
+        "Married-civ-spouse",
+        "Divorced",
+        "Never-married",
+        "Separated",
+        "Widowed",
+        "Married-spouse-absent",
+        "Married-AF-spouse"
+      ]
+    },
+    {
+      "name": "occupation",
+      "role": "categorical",
+      "dtype": "string",
+      "nullable": false,
+      "min": null,
+      "max": null,
+      "categories": [
+        "Tech-support",
+        "Craft-repair",
+        "Other-service",
+        "Sales",
+        "Exec-managerial",
+        "Prof-specialty",
+        "Handlers-cleaners",
+        "Machine-op-inspct",
+        "Adm-clerical",
+        "Farming-fishing",
+        "Transport-moving",
+        "Priv-house-serv",
+        "Protective-serv",
+        "Armed-Forces",
+        "?"
+      ]
+    },
+    {
+      "name": "relationship",
+      "role": "categorical",
+      "dtype": "string",
+      "nullable": false,
+      "min": null,
+      "max": null,
+      "categories": [
+        "Wife",
+        "Own-child",
+        "Husband",
+        "Not-in-family",
+        "Other-relative",
+        "Unmarried"
+      ]
+    },
+    {
+      "name": "race",
+      "role": "sensitive",
+      "dtype": "string",
+      "nullable": false,
+      "min": null,
+      "max": null,
+      "categories": [
+        "White",
+        "Asian-Pac-Islander",
+        "Amer-Indian-Eskimo",
+        "Other",
+        "Black"
+      ]
+    },
+    {
+      "name": "sex",
+      "role": "sensitive",
+      "dtype": "string",
+      "nullable": false,
+      "min": null,
+      "max": null,
+      "categories": [
+        "Female",
+        "Male"
+      ]
+    },
+    {
+      "name": "capital_gain",
+      "role": "numerical",
+      "dtype": "int",
+      "nullable": false,
+      "min": 0,
+      "max": null,
+      "categories": null
+    },
+    {
+      "name": "capital_loss",
+      "role": "numerical",
+      "dtype": "int",
+      "nullable": false,
+      "min": 0,
+      "max": null,
+      "categories": null
+    },
+    {
+      "name": "hours_per_week",
+      "role": "numerical",
+      "dtype": "int",
+      "nullable": false,
+      "min": 1,
+      "max": 99,
+      "categories": null
+    },
+    {
+      "name": "native_country",
+      "role": "categorical",
+      "dtype": "string",
+      "nullable": false,
+      "min": null,
+      "max": null,
+      "categories": [
+        "United-States",
+        "Cambodia",
+        "England",
+        "Puerto-Rico",
+        "Canada",
+        "Germany",
+        "Outlying-US(Guam-USVI-etc)",
+        "India",
+        "Japan",
+        "Greece",
+        "South",
+        "China",
+        "Cuba",
+        "Iran",
+        "Honduras",
+        "Philippines",
+        "Italy",
+        "Poland",
+        "Jamaica",
+        "Vietnam",
+        "Mexico",
+        "Portugal",
+        "Ireland",
+        "France",
+        "Dominican-Republic",
+        "Laos",
+        "Ecuador",
+        "Taiwan",
+        "Haiti",
+        "Columbia",
+        "Hungary",
+        "Guatemala",
+        "Nicaragua",
+        "Scotland",
+        "Thailand",
+        "Yugoslavia",
+        "El-Salvador",
+        "Trinadad&Tobago",
+        "Peru",
+        "Hong",
+        "Holand-Netherlands",
+        "?"
+      ]
+    },
+    {
+      "name": "income",
+      "role": "target",
+      "dtype": "string",
+      "nullable": false,
+      "min": null,
+      "max": null,
+      "categories": null
+    }
+  ],
+  "positive_label": ">50K",
+  "invalid_row_policy": "reject"
+}

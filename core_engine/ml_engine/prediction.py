@@ -28,6 +28,8 @@ class TabularPredictor:
         self._model = artifacts.model
         self._scaler = artifacts.scaler
         self._feature_names = tuple(artifacts.report["feature_names"])
+        # Şemayla eğitilmiş modellerde girdi sözleşmesi; eski modellerde None.
+        self.schema = artifacts.schema
         self._model_type = artifacts.report["model_type"]
         self._parameter_count = sum(
             parameter.numel() for parameter in self._model.parameters()
@@ -92,7 +94,6 @@ class TabularPredictor:
             probabilities = torch.sigmoid(logits)
 
         return probabilities.numpy().copy()
-
 
     def describe(self) -> dict[str, object]:
         """Dosya yollarını veya ağırlıkları paylaşmadan model bilgisini ver."""
