@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { Play, RotateCcw, Sigma, SlidersHorizontal } from "lucide-react";
@@ -13,7 +13,8 @@ import type {
   WhatIfResponse,
 } from "../api/types";
 import { IS_DEMO } from "../config";
-import { DecisionBadge, OnOff, Sha } from "../components/Badges";
+import { SAVED_EXAMPLES, savedExampleLabel, type SavedExamples } from "../demo/savedExamples";
+import { Badge, DecisionBadge, OnOff, Sha } from "../components/Badges";
 import { Card, PageHeader } from "../components/Card";
 import { ContributionView } from "../components/Contributions";
 import { FeatureForm, FieldInput } from "../components/FeatureForm";
@@ -42,7 +43,13 @@ export function PredictPage() {
         }
       />
       <QueryView query={schema} title="Input schema">
-        {(s) => <PredictWorkbench schema={s} info={info.data} />}
+        {(s) =>
+          IS_DEMO && SAVED_EXAMPLES ? (
+            <SavedExamplesView doc={SAVED_EXAMPLES} />
+          ) : (
+            <PredictWorkbench schema={s} info={info.data} />
+          )
+        }
       </QueryView>
     </>
   );
@@ -50,14 +57,7 @@ export function PredictPage() {
 
 function PredictWorkbench({ schema, info }: { schema: ModelSchema; info: ModelInfo | undefined }) {
   const { request } = useSettings();
-  const [params, setParams] = useSearchParams();
-  const tab: Tab = TAB_KEYS.includes(params.get("tab") as Tab) ? (params.get("tab") as Tab) : "result";
-  const setTab = (next: Tab) => {
-    const p = new URLSearchParams(params);
-    if (next === "result") p.delete("tab");
-    else p.set("tab", next);
-    setParams(p, { replace: true });
-  };
+  const [tab, setTab] = usePredictTab();
   const caps = info?.capabilities;
   const explainOn = IS_DEMO ? false : caps ? caps.explain_available : true;
   const whatIfOn = IS_DEMO ? false : caps ? caps.what_if_available : true;
@@ -113,15 +113,6 @@ function PredictWorkbench({ schema, info }: { schema: ModelSchema; info: ModelIn
     if (record) whatIf.mutate({ record, feature, values: [converted.value] });
   };
 
-  const tabs = useMemo(
-    () => [
-      { key: "result" as const, label: "Result" },
-      { key: "what-if" as const, label: "What-if" },
-      { key: "explanation" as const, label: "Explanation" },
-    ],
-    [],
-  );
-
   return (
     <div className="grid">
       <div className="span-5">
@@ -163,7 +154,7 @@ function PredictWorkbench({ schema, info }: { schema: ModelSchema; info: ModelIn
       </div>
       <div className="span-7">
         <section className="card" aria-label="Prediction output">
-          <Tabs tabs={tabs} active={tab} onChange={setTab} label="Prediction output" idPrefix="predict" />
+          <Tabs tabs={OUTPUT_TABS} active={tab} onChange={setTab} label="Prediction output" idPrefix="predict" />
           <div className="card-body">
             {tab === "result" && (
               <TabPanel idPrefix="predict" tab="result">
@@ -240,6 +231,83 @@ function PredictWorkbench({ schema, info }: { schema: ModelSchema; info: ModelIn
                     {explain.data && <ContributionView result={explain.data} />}
                   </div>
                 )}
+              </TabPanel>
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function usePredictTab(): [Tab, (next: Tab) => void] {
+  const [params, setParams] = useSearchParams();
+  const tab: Tab = TAB_KEYS.includes(params.get("tab") as Tab) ? (params.get("tab") as Tab) : "result";
+  const setTab = (next: Tab) => {
+    const p = new URLSearchParams(params);
+    if (next === "result") p.delete("tab");
+    else p.set("tab", next);
+    setParams(p, { replace: true });
+  };
+  return [tab, setTab];
+}
+
+const OUTPUT_TABS = [
+  { key: "result" as const, label: "Result" },
+  { key: "what-if" as const, label: "What-if" },
+  { key: "explanation" as const, label: "Explanation" },
+];
+
+/** Demo only: stored API responses for fixed records; no free input. */
+function SavedExamplesView({ doc }: { doc: SavedExamples }) {
+  const [tab, setTab] = usePredictTab();
+  const [selectedId, setSelectedId] = useState(doc.examples[0].id);
+  const example = doc.examples.find((e) => e.id === selectedId) ?? doc.examples[0];
+  const label = savedExampleLabel(doc);
+  return (
+    <div className="grid">
+      <div className="span-5">
+        <Card title="Saved examples" id="saved-examples" hint={<>Exported {doc.generated_at_utc}</>}>
+          <div className="stack">
+            <Badge tone="warning">{label}</Badge>
+            <fieldset className="stack-sm">
+              <legend>Choose an example</legend>
+              {doc.examples.map((e) => (
+                <label key={e.id} className="row">
+                  <input
+                    type="radio"
+                    name="saved-example"
+                    value={e.id}
+                    checked={e.id === example.id}
+                    onChange={() => setSelectedId(e.id)}
+                  />
+                  {e.title}
+                </label>
+              ))}
+            </fieldset>
+            <KeyValue rows={Object.entries(example.record).map(([k, v]) => [k, fmtValue(v)])} />
+            <p className="note">The static demo does not accept new input. Run the API locally to predict other records.</p>
+          </div>
+        </Card>
+      </div>
+      <div className="span-7">
+        <section className="card" aria-label="Prediction output">
+          <Tabs tabs={OUTPUT_TABS} active={tab} onChange={setTab} label="Prediction output" idPrefix="predict" />
+          <div className="card-body stack">
+            <p className="note">{label}</p>
+            {tab === "result" && (
+              <TabPanel idPrefix="predict" tab="result">
+                <PredictionResult result={example.prediction} ood={doc.model.capabilities?.ood} />
+              </TabPanel>
+            )}
+            {tab === "what-if" && (
+              <TabPanel idPrefix="predict" tab="what-if">
+                <WhatIfTable result={example.what_if} />
+              </TabPanel>
+            )}
+            {tab === "explanation" && (
+              <TabPanel idPrefix="predict" tab="explanation">
+                <ContributionView result={example.explanation} />
               </TabPanel>
             )}
           </div>

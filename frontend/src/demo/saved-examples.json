@@ -1,0 +1,420 @@
+{
+  "format_version": 1,
+  "generated_at_utc": "2026-12-04T11:26:44+00:00",
+  "model": {
+    "artifact_id": "tabular_4dlyd8bm",
+    "model_type": "TabularMLP",
+    "numerical_features": [
+      "age",
+      "fnlwgt",
+      "education_num",
+      "capital_gain",
+      "capital_loss",
+      "hours_per_week"
+    ],
+    "categorical_cardinalities": [
+      9,
+      16,
+      7,
+      15,
+      6,
+      42
+    ],
+    "parameter_count": 2596,
+    "output": "positive_class_probability",
+    "calibrated": false,
+    "categorical_features": [
+      "workclass",
+      "education",
+      "marital_status",
+      "occupation",
+      "relationship",
+      "native_country"
+    ],
+    "schema_name": "adult",
+    "schema_version": 1,
+    "schema_sha256": "26beb262d91ea72dd39156cfbc41447b3cd31e4806e5e10c41488b783689bdf0",
+    "lineage": {
+      "dataset_sha256": "529a9fbbceb1843f38365b70dc118bf59e27d66f46d21ee161818d6b5cb2daac",
+      "schema_sha256": "26beb262d91ea72dd39156cfbc41447b3cd31e4806e5e10c41488b783689bdf0",
+      "split_sha256": "5bf252c5552fdbc5809270aa69596347fb220cd5ef42a3899dec060cb5457a9f"
+    },
+    "capabilities": {
+      "explain_available": true,
+      "explain_method": "permutation_shapley_interventional",
+      "what_if_available": true,
+      "calibration": false,
+      "ood": true,
+      "imputation": false,
+      "evaluation_report": true,
+      "drift_reference": true,
+      "registry": false
+    }
+  },
+  "examples": [
+    {
+      "id": "clerical-single",
+      "title": "Age 39, state government, adm-clerical, never married",
+      "record": {
+        "age": 39,
+        "workclass": "State-gov",
+        "fnlwgt": 77516,
+        "education": "Bachelors",
+        "education_num": 13,
+        "marital_status": "Never-married",
+        "occupation": "Adm-clerical",
+        "relationship": "Not-in-family",
+        "capital_gain": 2174,
+        "capital_loss": 0,
+        "hours_per_week": 40,
+        "native_country": "United-States"
+      },
+      "prediction": {
+        "request_id": "555c64ac-4f16-4721-b981-8763579fc2f7",
+        "artifact_id": "tabular_4dlyd8bm",
+        "probabilities": [
+          0.07506050169467926
+        ],
+        "calibrated": false,
+        "ood": {
+          "method": "squared_mahalanobis",
+          "threshold": 34.28082880717914,
+          "scores": [
+            2.4543268751390848
+          ],
+          "flagged": [
+            false
+          ],
+          "mode": "warn",
+          "bundle_sha256": "e1ab96d99f66f1faf5fd632c579e629dec4c3ca97f3df1bf40fd91383c88c8e9"
+        },
+        "trust": {
+          "policy": "probability_margin_v1",
+          "abstain_margin": 0.1,
+          "reliable_margin": 0.3,
+          "statuses": [
+            "reliable"
+          ]
+        },
+        "imputed_features": null
+      },
+      "what_if": {
+        "artifact_id": "tabular_4dlyd8bm",
+        "feature": "hours_per_week",
+        "original_value": 40.0,
+        "original_probability": 0.07506050169467926,
+        "calibrated": false,
+        "points": [
+          {
+            "value": 60.0,
+            "probability": 0.14712540805339813,
+            "change": 0.07206490635871887
+          }
+        ],
+        "imputed_features": null
+      },
+      "explanation": {
+        "artifact_id": "tabular_4dlyd8bm",
+        "method": "permutation_shapley_interventional",
+        "permutations": 64,
+        "base_value": 0.23955969501286745,
+        "background_sha256": "dcf64528c55416a0d0412aed7498a763a82494586ab98c934169fe2f9dc3bd48",
+        "explanations": [
+          {
+            "prediction": 0.07506050169467926,
+            "contributions": {
+              "age": 0.00047352458019304163,
+              "fnlwgt": -0.01031829289064262,
+              "education_num": 0.05373420122800779,
+              "capital_gain": 0.02946524045471961,
+              "capital_loss": -0.010920140808739232,
+              "hours_per_week": -0.006120729849644705,
+              "workclass": -0.009122069278746495,
+              "education": 0.006866812807747922,
+              "marital_status": -0.20590058656119256,
+              "occupation": -0.02198278592353745,
+              "relationship": 0.005110420511173288,
+              "native_country": 0.004215212412473195
+            },
+            "ood_flagged": false,
+            "imputed_features": null
+          }
+        ],
+        "warning": null
+      }
+    },
+    {
+      "id": "self-employed-manager",
+      "title": "Age 50, self-employed manager, married, 13 h/week",
+      "record": {
+        "age": 50,
+        "workclass": "Self-emp-not-inc",
+        "fnlwgt": 83311,
+        "education": "Bachelors",
+        "education_num": 13,
+        "marital_status": "Married-civ-spouse",
+        "occupation": "Exec-managerial",
+        "relationship": "Husband",
+        "capital_gain": 0,
+        "capital_loss": 0,
+        "hours_per_week": 13,
+        "native_country": "United-States"
+      },
+      "prediction": {
+        "request_id": "dbd49beb-fff4-4743-bc06-ef07b8e3ec7e",
+        "artifact_id": "tabular_4dlyd8bm",
+        "probabilities": [
+          0.262810081243515
+        ],
+        "calibrated": false,
+        "ood": {
+          "method": "squared_mahalanobis",
+          "threshold": 34.28082880717914,
+          "scores": [
+            8.948400788844873
+          ],
+          "flagged": [
+            false
+          ],
+          "mode": "warn",
+          "bundle_sha256": "e1ab96d99f66f1faf5fd632c579e629dec4c3ca97f3df1bf40fd91383c88c8e9"
+        },
+        "trust": {
+          "policy": "probability_margin_v1",
+          "abstain_margin": 0.1,
+          "reliable_margin": 0.3,
+          "statuses": [
+            "uncertain"
+          ]
+        },
+        "imputed_features": null
+      },
+      "what_if": {
+        "artifact_id": "tabular_4dlyd8bm",
+        "feature": "hours_per_week",
+        "original_value": 13.0,
+        "original_probability": 0.2628100514411926,
+        "calibrated": false,
+        "points": [
+          {
+            "value": 40.0,
+            "probability": 0.4871382415294647,
+            "change": 0.2243281900882721
+          }
+        ],
+        "imputed_features": null
+      },
+      "explanation": {
+        "artifact_id": "tabular_4dlyd8bm",
+        "method": "permutation_shapley_interventional",
+        "permutations": 64,
+        "base_value": 0.23955969501286745,
+        "background_sha256": "dcf64528c55416a0d0412aed7498a763a82494586ab98c934169fe2f9dc3bd48",
+        "explanations": [
+          {
+            "prediction": 0.262810081243515,
+            "contributions": {
+              "age": 0.04091320223376897,
+              "fnlwgt": -0.01568026411938262,
+              "education_num": 0.08372719132134082,
+              "capital_gain": -0.02283773290771933,
+              "capital_loss": -0.016268820128534568,
+              "hours_per_week": -0.15487681609956783,
+              "workclass": -0.08407142918813408,
+              "education": 0.010957920031301001,
+              "marital_status": 0.11434240856678575,
+              "occupation": 0.060326140965480585,
+              "relationship": -0.0017826731121840537,
+              "native_country": 0.008501199062848167
+            },
+            "ood_flagged": false,
+            "imputed_features": null
+          }
+        ],
+        "warning": null
+      }
+    },
+    {
+      "id": "capital-gain",
+      "title": "Age 52, self-employed (inc.), capital gain 15024",
+      "record": {
+        "age": 52,
+        "workclass": "Self-emp-inc",
+        "fnlwgt": 287927,
+        "education": "HS-grad",
+        "education_num": 9,
+        "marital_status": "Married-civ-spouse",
+        "occupation": "Exec-managerial",
+        "relationship": "Wife",
+        "capital_gain": 15024,
+        "capital_loss": 0,
+        "hours_per_week": 40,
+        "native_country": "United-States"
+      },
+      "prediction": {
+        "request_id": "70e362cc-2a23-48c2-9463-3f331092cc29",
+        "artifact_id": "tabular_4dlyd8bm",
+        "probabilities": [
+          0.8700178861618042
+        ],
+        "calibrated": false,
+        "ood": {
+          "method": "squared_mahalanobis",
+          "threshold": 34.28082880717914,
+          "scores": [
+            5.574486270027639
+          ],
+          "flagged": [
+            false
+          ],
+          "mode": "warn",
+          "bundle_sha256": "e1ab96d99f66f1faf5fd632c579e629dec4c3ca97f3df1bf40fd91383c88c8e9"
+        },
+        "trust": {
+          "policy": "probability_margin_v1",
+          "abstain_margin": 0.1,
+          "reliable_margin": 0.3,
+          "statuses": [
+            "reliable"
+          ]
+        },
+        "imputed_features": null
+      },
+      "what_if": {
+        "artifact_id": "tabular_4dlyd8bm",
+        "feature": "capital_gain",
+        "original_value": 15024.0,
+        "original_probability": 0.8700178861618042,
+        "calibrated": false,
+        "points": [
+          {
+            "value": 0.0,
+            "probability": 0.5882601141929626,
+            "change": -0.28175777196884155
+          }
+        ],
+        "imputed_features": null
+      },
+      "explanation": {
+        "artifact_id": "tabular_4dlyd8bm",
+        "method": "permutation_shapley_interventional",
+        "permutations": 64,
+        "base_value": 0.23955969501286745,
+        "background_sha256": "dcf64528c55416a0d0412aed7498a763a82494586ab98c934169fe2f9dc3bd48",
+        "explanations": [
+          {
+            "prediction": 0.8700178861618042,
+            "contributions": {
+              "age": 0.037792859153050834,
+              "fnlwgt": 0.007445148310007429,
+              "education_num": -0.02038667956145218,
+              "capital_gain": 0.39498881241959666,
+              "capital_loss": -0.00849324417446041,
+              "hours_per_week": 0.0005624633108709436,
+              "workclass": 0.013685301659033935,
+              "education": -0.01987656967186012,
+              "marital_status": 0.11627881382323722,
+              "occupation": 0.0529063984156255,
+              "relationship": 0.04537558345123215,
+              "native_country": 0.0101791848047651
+            },
+            "ood_flagged": false,
+            "imputed_features": null
+          }
+        ],
+        "warning": null
+      }
+    },
+    {
+      "id": "young-professional",
+      "title": "Age 28, private sector, prof-specialty, born in Cuba",
+      "record": {
+        "age": 28,
+        "workclass": "Private",
+        "fnlwgt": 338409,
+        "education": "Bachelors",
+        "education_num": 13,
+        "marital_status": "Married-civ-spouse",
+        "occupation": "Prof-specialty",
+        "relationship": "Wife",
+        "capital_gain": 0,
+        "capital_loss": 0,
+        "hours_per_week": 40,
+        "native_country": "Cuba"
+      },
+      "prediction": {
+        "request_id": "68e3d94f-4a50-456e-873a-b6f588a378ef",
+        "artifact_id": "tabular_4dlyd8bm",
+        "probabilities": [
+          0.5379289984703064
+        ],
+        "calibrated": false,
+        "ood": {
+          "method": "squared_mahalanobis",
+          "threshold": 34.28082880717914,
+          "scores": [
+            4.0520670590809456
+          ],
+          "flagged": [
+            false
+          ],
+          "mode": "warn",
+          "bundle_sha256": "e1ab96d99f66f1faf5fd632c579e629dec4c3ca97f3df1bf40fd91383c88c8e9"
+        },
+        "trust": {
+          "policy": "probability_margin_v1",
+          "abstain_margin": 0.1,
+          "reliable_margin": 0.3,
+          "statuses": [
+            "abstain"
+          ]
+        },
+        "imputed_features": null
+      },
+      "what_if": {
+        "artifact_id": "tabular_4dlyd8bm",
+        "feature": "age",
+        "original_value": 28.0,
+        "original_probability": 0.5379289984703064,
+        "calibrated": false,
+        "points": [
+          {
+            "value": 45.0,
+            "probability": 0.6239633560180664,
+            "change": 0.08603435754776001
+          }
+        ],
+        "imputed_features": null
+      },
+      "explanation": {
+        "artifact_id": "tabular_4dlyd8bm",
+        "method": "permutation_shapley_interventional",
+        "permutations": 64,
+        "base_value": 0.23955969501286745,
+        "background_sha256": "dcf64528c55416a0d0412aed7498a763a82494586ab98c934169fe2f9dc3bd48",
+        "explanations": [
+          {
+            "prediction": 0.5379289984703064,
+            "contributions": {
+              "age": -0.04171461130084027,
+              "fnlwgt": 0.01526184557116721,
+              "education_num": 0.09547241124351785,
+              "capital_gain": -0.017488981077767675,
+              "capital_loss": -0.012503909894730898,
+              "hours_per_week": -0.0008914615517187472,
+              "workclass": -0.009807727582083313,
+              "education": 0.010239359876150054,
+              "marital_status": 0.15543684871408006,
+              "occupation": 0.0936843831986971,
+              "relationship": 0.07134884659944875,
+              "native_country": -0.060667700338481144
+            },
+            "ood_flagged": false,
+            "imputed_features": null
+          }
+        ],
+        "warning": null
+      }
+    }
+  ]
+}

@@ -55,6 +55,15 @@ chain, models, runs and monitoring. Start the API, then `cd frontend; npm ci; np
 and open http://localhost:5173. Keys are entered in Settings and kept in session storage
 (local/demo use). See [web console](docs/frontend.md).
 
+Static demo (sample traces, measured Adult metrics, no model server):
+https://sudekobilay.github.io/trustworthy-ml-toolkit/
+
+![Overview: API status, capabilities and test metrics](docs/images/ui-overview.png)
+
+![Prediction history with trust decisions](docs/images/ui-history.png)
+
+![Models: measured Adult evaluation and abstention](docs/images/ui-models.png)
+
 ## Architecture
 
 ```mermaid
