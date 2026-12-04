@@ -58,11 +58,13 @@ and open http://localhost:5173. Keys are entered in Settings and kept in session
 Static demo (sample traces, measured Adult metrics, no model server):
 https://sudekobilay.github.io/trustworthy-ml-toolkit/
 
-![Overview: API status, capabilities and test metrics](docs/images/ui-overview.png)
-
-![Prediction history with trust decisions](docs/images/ui-history.png)
-
-![Models: measured Adult evaluation and abstention](docs/images/ui-models.png)
+<table>
+  <tr>
+    <td width="32%"><a href="docs/images/ui-overview.png"><img src="docs/images/ui-overview.png" alt="Overview: API status, capabilities and test metrics" width="100%"></a><br>Overview</td>
+    <td width="32%"><a href="docs/images/ui-history.png"><img src="docs/images/ui-history.png" alt="Prediction history with trust decisions" width="100%"></a><br>Prediction history</td>
+    <td width="32%"><a href="docs/images/ui-models.png"><img src="docs/images/ui-models.png" alt="Models: measured Adult evaluation and abstention" width="100%"></a><br>Models</td>
+  </tr>
+</table>
 
 ## Architecture
 

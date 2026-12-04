@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useHealth, useModelInfo } from "../api/hooks";
 import { useSettings } from "../api/SettingsContext";
+import { SAVED_EXAMPLES } from "../demo/savedExamples";
 import { IS_DEMO } from "../config";
 import { Badge } from "./Badges";
 
@@ -141,7 +142,10 @@ export function Layout() {
             <Info className="icon" aria-hidden />
             <span>
               Static demo. Evaluation numbers are the measured UCI Adult results (run <code>tabular_4dlyd8bm</code>).
-              Prediction records are sample data, not model output. Predict, explanations and monitoring need the API.
+              Prediction records are sample data, not model output.{" "}
+              {SAVED_EXAMPLES
+                ? "Predict shows saved examples computed from the real model; live predictions and monitoring need the API."
+                : "Predict, explanations and monitoring need the API."}
             </span>
           </div>
         )}

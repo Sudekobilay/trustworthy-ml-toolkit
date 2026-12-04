@@ -93,6 +93,18 @@ describe("demo Predict page", () => {
     expect(screen.getAllByText(LABEL).length).toBeGreaterThan(0);
   });
 
+  it("demo banner keeps the API wording without saved examples", async () => {
+    renderApp("/");
+    expect(await screen.findByText(/Predict, explanations and monitoring need the API/)).toBeInTheDocument();
+  });
+
+  it("demo banner on the Overview says Predict shows saved examples", async () => {
+    state.doc = parseSavedExamples(DOC);
+    renderApp("/");
+    expect(await screen.findByText(/Predict shows saved examples computed from the real model/)).toBeInTheDocument();
+    expect(screen.queryByText(/Predict, explanations and monitoring need the API/)).not.toBeInTheDocument();
+  });
+
   it("rejects documents without the exported shape", () => {
     expect(parseSavedExamples(undefined)).toBeNull();
     expect(parseSavedExamples({ ...DOC, examples: [] })).toBeNull();
