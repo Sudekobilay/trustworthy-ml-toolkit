@@ -47,6 +47,14 @@ python examples/train_tabular.py    # synthetic demo model
 Windows commands, API configuration and request format:
 [development](docs/development.md#installation) and [API](docs/api.md).
 
+## Web console
+
+`frontend/` holds a React + TypeScript console for the API: status and capabilities,
+schema-driven prediction, explanations and what-if, prediction logs with an evidence
+chain, models, runs and monitoring. Start the API, then `cd frontend; npm ci; npm run dev`
+and open http://localhost:5173. Keys are entered in Settings and kept in session storage
+(local/demo use). See [web console](docs/frontend.md).
+
 ## Architecture
 
 ```mermaid
@@ -89,6 +97,7 @@ flowchart LR
 - [Training and evaluation](docs/training-and-evaluation.md): training, results, reliability scripts, registry
 - [API](docs/api.md): endpoints, configuration, security, Docker, migrations
 - [Benchmarks](docs/benchmarks.md): scalability measurements from 100K to 10M rows
+- [Web console](docs/frontend.md): React frontend, setup, dev proxy, CORS
 - [Development](docs/development.md): installation, testing, CI, design decisions, limitations
 
 ## Known limitations

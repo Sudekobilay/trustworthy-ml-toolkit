@@ -1,0 +1,1964 @@
+{
+  "components": {
+    "schemas": {
+      "ExplanationRequest": {
+        "additionalProperties": false,
+        "description": "A\u00e7\u0131klama hesaplamas\u0131 pahal\u0131d\u0131r; istek ba\u015f\u0131na 1\u20138 kay\u0131t.",
+        "properties": {
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/PredictionRecord"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Records",
+            "type": "array"
+          }
+        },
+        "required": [
+          "records"
+        ],
+        "title": "ExplanationRequest",
+        "type": "object"
+      },
+      "ExplanationResponse": {
+        "additionalProperties": false,
+        "description": "Shapley a\u00e7\u0131klamalar\u0131; katk\u0131lar toplam\u0131 = tahmin - base_value.",
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "background_sha256": {
+            "title": "Background Sha256",
+            "type": "string"
+          },
+          "base_value": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Base Value",
+            "type": "number"
+          },
+          "explanations": {
+            "items": {
+              "$ref": "#/components/schemas/RecordExplanation"
+            },
+            "title": "Explanations",
+            "type": "array"
+          },
+          "method": {
+            "default": "exact_shapley_interventional",
+            "title": "Method",
+            "type": "string"
+          },
+          "permutations": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permutations"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "base_value",
+          "background_sha256",
+          "explanations"
+        ],
+        "title": "ExplanationResponse",
+        "type": "object"
+      },
+      "FeedbackRequest": {
+        "additionalProperties": false,
+        "description": "Bir tahmin kayd\u0131 i\u00e7in ger\u00e7ek etiket.",
+        "properties": {
+          "label": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Label",
+            "type": "integer"
+          },
+          "record_index": {
+            "minimum": 0.0,
+            "title": "Record Index",
+            "type": "integer"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "required": [
+          "request_id",
+          "record_index",
+          "label"
+        ],
+        "title": "FeedbackRequest",
+        "type": "object"
+      },
+      "FeedbackResponse": {
+        "description": "Saklanan geri bildirim kayd\u0131.",
+        "properties": {
+          "created_at_utc": {
+            "title": "Created At Utc",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "label": {
+            "title": "Label",
+            "type": "integer"
+          },
+          "model_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Sha256"
+          },
+          "record_index": {
+            "title": "Record Index",
+            "type": "integer"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "required": [
+          "id",
+          "request_id",
+          "record_index",
+          "label",
+          "created_at_utc"
+        ],
+        "title": "FeedbackResponse",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "LineageSummary": {
+        "description": "Modelin e\u011fitildi\u011fi veri s\u00fcr\u00fcm\u00fcn\u00fcn \u00f6zetleri.",
+        "properties": {
+          "dataset_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Sha256"
+          },
+          "schema_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Sha256"
+          },
+          "split_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split Sha256"
+          }
+        },
+        "title": "LineageSummary",
+        "type": "object"
+      },
+      "ModelCapabilities": {
+        "description": "Feature flags of the running service.",
+        "properties": {
+          "calibration": {
+            "title": "Calibration",
+            "type": "boolean"
+          },
+          "drift_reference": {
+            "title": "Drift Reference",
+            "type": "boolean"
+          },
+          "evaluation_report": {
+            "title": "Evaluation Report",
+            "type": "boolean"
+          },
+          "explain_available": {
+            "title": "Explain Available",
+            "type": "boolean"
+          },
+          "explain_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Explain Method"
+          },
+          "imputation": {
+            "title": "Imputation",
+            "type": "boolean"
+          },
+          "ood": {
+            "title": "Ood",
+            "type": "boolean"
+          },
+          "registry": {
+            "title": "Registry",
+            "type": "boolean"
+          },
+          "what_if_available": {
+            "default": true,
+            "title": "What If Available",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "explain_available",
+          "calibration",
+          "ood",
+          "imputation",
+          "evaluation_report",
+          "drift_reference",
+          "registry"
+        ],
+        "title": "ModelCapabilities",
+        "type": "object"
+      },
+      "ModelInfoResponse": {
+        "description": "Servisin kulland\u0131\u011f\u0131 modelin temel bilgileri.",
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "calibrated": {
+            "title": "Calibrated",
+            "type": "boolean"
+          },
+          "capabilities": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelCapabilities"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "categorical_cardinalities": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Categorical Cardinalities",
+            "type": "array"
+          },
+          "categorical_features": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Categorical Features"
+          },
+          "lineage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LineageSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model_type": {
+            "title": "Model Type",
+            "type": "string"
+          },
+          "numerical_features": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Numerical Features",
+            "type": "array"
+          },
+          "output": {
+            "title": "Output",
+            "type": "string"
+          },
+          "parameter_count": {
+            "title": "Parameter Count",
+            "type": "integer"
+          },
+          "schema_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Name"
+          },
+          "schema_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Sha256"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Version"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "model_type",
+          "numerical_features",
+          "categorical_cardinalities",
+          "parameter_count",
+          "output",
+          "calibrated"
+        ],
+        "title": "ModelInfoResponse",
+        "type": "object"
+      },
+      "OODResponse": {
+        "additionalProperties": false,
+        "description": "Girdi s\u0131ras\u0131yla say\u0131sal da\u011f\u0131l\u0131m uzakl\u0131\u011f\u0131 sonu\u00e7lar\u0131.",
+        "properties": {
+          "bundle_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bundle Sha256"
+          },
+          "flagged": {
+            "items": {
+              "type": "boolean"
+            },
+            "title": "Flagged",
+            "type": "array"
+          },
+          "method": {
+            "default": "squared_mahalanobis",
+            "title": "Method",
+            "type": "string"
+          },
+          "mode": {
+            "default": "warn",
+            "title": "Mode",
+            "type": "string"
+          },
+          "scores": {
+            "items": {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "title": "Scores",
+            "type": "array"
+          },
+          "threshold": {
+            "minimum": 0.0,
+            "title": "Threshold",
+            "type": "number"
+          }
+        },
+        "required": [
+          "threshold",
+          "scores",
+          "flagged"
+        ],
+        "title": "OODResponse",
+        "type": "object"
+      },
+      "PredictionRecord": {
+        "additionalProperties": false,
+        "description": "Tek kay\u0131t i\u00e7in ham model girdileri.",
+        "properties": {
+          "category_id": {
+            "maximum": 3,
+            "minimum": 0,
+            "title": "Category Id",
+            "type": "integer"
+          },
+          "feature_1": {
+            "title": "Feature 1",
+            "type": "number"
+          },
+          "feature_2": {
+            "title": "Feature 2",
+            "type": "number"
+          }
+        },
+        "required": [
+          "feature_1",
+          "feature_2",
+          "category_id"
+        ],
+        "title": "PredictionRecord",
+        "type": "object"
+      },
+      "PredictionRequest": {
+        "additionalProperties": false,
+        "description": "Bir istekte 1\u2013128 kay\u0131t kabul et.",
+        "properties": {
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/PredictionRecord"
+            },
+            "maxItems": 128,
+            "minItems": 1,
+            "title": "Records",
+            "type": "array"
+          }
+        },
+        "required": [
+          "records"
+        ],
+        "title": "PredictionRequest",
+        "type": "object"
+      },
+      "PredictionResponse": {
+        "additionalProperties": false,
+        "description": "Tahmin olas\u0131l\u0131klar\u0131 ve iste\u011fe ba\u011fl\u0131 OOD uyar\u0131lar\u0131.",
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "calibrated": {
+            "default": false,
+            "title": "Calibrated",
+            "type": "boolean"
+          },
+          "imputed_features": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imputed Features"
+          },
+          "ood": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OODResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "probabilities": {
+            "items": {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "title": "Probabilities",
+            "type": "array"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "trust": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrustResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "artifact_id",
+          "probabilities"
+        ],
+        "title": "PredictionResponse",
+        "type": "object"
+      },
+      "PredictionTraceResponse": {
+        "description": "Yetkili istemciye d\u00f6nd\u00fcr\u00fclen saklanm\u0131\u015f tahmin kayd\u0131.",
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "calibrated": {
+            "title": "Calibrated",
+            "type": "boolean"
+          },
+          "calibration_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calibration Sha256"
+          },
+          "created_at_utc": {
+            "title": "Created At Utc",
+            "type": "string"
+          },
+          "inputs": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "integer"
+                        }
+                      ]
+                    },
+                    "type": "object"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inputs"
+          },
+          "model_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Sha256"
+          },
+          "ood": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OODResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "probabilities": {
+            "items": {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "title": "Probabilities",
+            "type": "array"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "trust": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrustResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "artifact_id",
+          "created_at_utc",
+          "probabilities",
+          "calibrated"
+        ],
+        "title": "PredictionTraceResponse",
+        "type": "object"
+      },
+      "RecordExplanation": {
+        "additionalProperties": false,
+        "description": "Tek kayd\u0131n tahmini ve \u00f6zellik katk\u0131lar\u0131 (olas\u0131l\u0131k puan\u0131 olarak).",
+        "properties": {
+          "contributions": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Contributions",
+            "type": "object"
+          },
+          "imputed_features": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imputed Features"
+          },
+          "ood_flagged": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ood Flagged"
+          },
+          "prediction": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Prediction",
+            "type": "number"
+          }
+        },
+        "required": [
+          "prediction",
+          "contributions"
+        ],
+        "title": "RecordExplanation",
+        "type": "object"
+      },
+      "SchemaExplanationRequest": {
+        "additionalProperties": false,
+        "description": "\u015eemal\u0131 model i\u00e7in 1\u20138 kay\u0131t.",
+        "properties": {
+          "records": {
+            "items": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Records",
+            "type": "array"
+          }
+        },
+        "required": [
+          "records"
+        ],
+        "title": "SchemaExplanationRequest",
+        "type": "object"
+      },
+      "SchemaPredictionRequest": {
+        "additionalProperties": false,
+        "description": "\u015eemal\u0131 model i\u00e7in 1\u2013128 kay\u0131t.",
+        "properties": {
+          "records": {
+            "items": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            "maxItems": 128,
+            "minItems": 1,
+            "title": "Records",
+            "type": "array"
+          }
+        },
+        "required": [
+          "records"
+        ],
+        "title": "SchemaPredictionRequest",
+        "type": "object"
+      },
+      "SchemaWhatIfRequest": {
+        "additionalProperties": false,
+        "description": "\u015eemal\u0131 model i\u00e7in what-if: \u00f6zellik ad\u0131 \u015femadan do\u011frulan\u0131r.",
+        "properties": {
+          "feature": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Feature",
+            "type": "string"
+          },
+          "record": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Record",
+            "type": "object"
+          },
+          "values": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "record",
+          "feature",
+          "values"
+        ],
+        "title": "SchemaWhatIfRequest",
+        "type": "object"
+      },
+      "TrustResponse": {
+        "additionalProperties": false,
+        "description": "Kay\u0131t ba\u015f\u0131na g\u00fcven durumu: reliable, uncertain, abstain, human_review.\n\nPay = |olas\u0131l\u0131k - 0.5|. OOD i\u015faretli kay\u0131t her zaman human_review olur.\nYan\u0131tta d\u00f6ner ve e\u015fiklerle birlikte veritaban\u0131na kaydedilir.",
+        "properties": {
+          "abstain_margin": {
+            "maximum": 0.5,
+            "minimum": 0.0,
+            "title": "Abstain Margin",
+            "type": "number"
+          },
+          "policy": {
+            "default": "probability_margin_v1",
+            "title": "Policy",
+            "type": "string"
+          },
+          "reliable_margin": {
+            "maximum": 0.5,
+            "minimum": 0.0,
+            "title": "Reliable Margin",
+            "type": "number"
+          },
+          "statuses": {
+            "items": {
+              "enum": [
+                "reliable",
+                "uncertain",
+                "abstain",
+                "human_review"
+              ],
+              "type": "string"
+            },
+            "title": "Statuses",
+            "type": "array"
+          }
+        },
+        "required": [
+          "abstain_margin",
+          "reliable_margin",
+          "statuses"
+        ],
+        "title": "TrustResponse",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "WhatIfPointResponse": {
+        "properties": {
+          "change": {
+            "title": "Change",
+            "type": "number"
+          },
+          "probability": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Probability",
+            "type": "number"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "value",
+          "probability",
+          "change"
+        ],
+        "title": "WhatIfPointResponse",
+        "type": "object"
+      },
+      "WhatIfRequest": {
+        "additionalProperties": false,
+        "description": "Tek kay\u0131tta bir \u00f6zelli\u011fi 1\u201332 de\u011fere ayarlay\u0131p tahmini yeniden al.",
+        "properties": {
+          "feature": {
+            "enum": [
+              "feature_1",
+              "feature_2",
+              "category_id"
+            ],
+            "title": "Feature",
+            "type": "string"
+          },
+          "record": {
+            "$ref": "#/components/schemas/PredictionRecord"
+          },
+          "values": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "record",
+          "feature",
+          "values"
+        ],
+        "title": "WhatIfRequest",
+        "type": "object"
+      },
+      "WhatIfResponse": {
+        "additionalProperties": false,
+        "description": "Kar\u015f\u0131-olgusal model sorgusu: modelin davran\u0131\u015f\u0131n\u0131 g\u00f6sterir, nedensellik de\u011fil.",
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "calibrated": {
+            "title": "Calibrated",
+            "type": "boolean"
+          },
+          "feature": {
+            "title": "Feature",
+            "type": "string"
+          },
+          "imputed_features": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imputed Features"
+          },
+          "original_probability": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Original Probability",
+            "type": "number"
+          },
+          "original_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Original Value"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/WhatIfPointResponse"
+            },
+            "title": "Points",
+            "type": "array"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "feature",
+          "original_value",
+          "original_probability",
+          "calibrated",
+          "points"
+        ],
+        "title": "WhatIfResponse",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "FeedbackKey": {
+        "in": "header",
+        "name": "X-Feedback-Key",
+        "type": "apiKey"
+      },
+      "PredictionKey": {
+        "in": "header",
+        "name": "X-Predict-Key",
+        "type": "apiKey"
+      },
+      "TraceReadKey": {
+        "in": "header",
+        "name": "X-Trace-Read-Key",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "title": "Trustworthy ML Toolkit \u2014 Prediction API",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/explain": {
+      "post": {
+        "description": "Tahminleri Shapley de\u011ferleriyle a\u00e7\u0131kla; kay\u0131t tutulmaz.\n\nOyuncular OR\u0130J\u0130NAL \u00f6zelliklerdir (her kategorik s\u00fctun tek oyuncu).\nEn fazla 10 \u00f6zellikte tam (exact) hesap yap\u0131l\u0131r; daha fazlas\u0131nda\n(\u00f6r. Adult) tohumlu perm\u00fctasyon \u00f6rneklemesi kullan\u0131l\u0131r ve yan\u0131ttaki\n``method``/``permutations`` alanlar\u0131 bunu belirtir. \u0130stek ba\u015f\u0131na en\nfazla 8 kay\u0131t kabul edilir ve istek tahmin kotas\u0131ndan d\u00fc\u015fer.",
+        "operationId": "explain_explain_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ExplanationRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SchemaExplanationRequest"
+                  }
+                ],
+                "description": "Legacy models accept the fixed record format; schema-trained models accept records keyed by the dataset schema (see GET /model/schema)."
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplanationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "PredictionKey": []
+          }
+        ],
+        "summary": "Explain"
+      }
+    },
+    "/feedback": {
+      "post": {
+        "description": "Bir tahmin kayd\u0131na ger\u00e7ek etiket ekle; ilk etiket de\u011fi\u015ftirilmez.",
+        "operationId": "add_feedback_feedback_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedbackRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "FeedbackKey": []
+          }
+        ],
+        "summary": "Add Feedback"
+      }
+    },
+    "/health/live": {
+      "get": {
+        "description": "HTTP uygulamas\u0131n\u0131n yan\u0131t verdi\u011fini bildir.",
+        "operationId": "live_health_live_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Live Health Live Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Live"
+      }
+    },
+    "/health/ready": {
+      "get": {
+        "description": "Temel kaynaklar\u0131n ba\u015flat\u0131lm\u0131\u015f oldu\u011funu bildir.\n\nOOD iste\u011fe ba\u011fl\u0131d\u0131r. Yap\u0131land\u0131r\u0131ld\u0131\u011f\u0131nda ba\u015flang\u0131\u00e7ta do\u011frulan\u0131r.\nBu endpoint her \u00e7a\u011fr\u0131da veritaban\u0131 ba\u011flant\u0131s\u0131n\u0131 s\u0131namaz.",
+        "operationId": "ready_health_ready_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Ready Health Ready Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Ready"
+      }
+    },
+    "/model/info": {
+      "get": {
+        "description": "Y\u00fcklenen modelin temel bilgilerini g\u00f6ster.",
+        "operationId": "model_info_model_info_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelInfoResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Model Info"
+      }
+    },
+    "/model/report": {
+      "get": {
+        "description": "Y\u00fckl\u00fc modele ba\u011fl\u0131 de\u011ferlendirme raporunu d\u00f6nd\u00fcr.",
+        "operationId": "model_report_model_report_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Model Report Model Report Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "TraceReadKey": []
+          }
+        ],
+        "summary": "Model Report"
+      }
+    },
+    "/model/schema": {
+      "get": {
+        "description": "Input fields the loaded model accepts (for building forms).",
+        "operationId": "model_schema_model_schema_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Model Schema Model Schema Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Model Schema"
+      }
+    },
+    "/monitoring/drift": {
+      "get": {
+        "description": "Son tahminleri validation referans\u0131yla kar\u015f\u0131la\u015ft\u0131r (PSI).\n\nYaln\u0131zca sunulan modele ve referansla ayn\u0131 kalibrasyon durumuna ait\nkay\u0131tlar kullan\u0131l\u0131r. Hi\u00e7bir kay\u0131t yaz\u0131lmaz.",
+        "operationId": "drift_status_monitoring_drift_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "last",
+            "required": false,
+            "schema": {
+              "default": 500,
+              "maximum": 10000,
+              "minimum": 1,
+              "title": "Last",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Drift Status Monitoring Drift Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "TraceReadKey": []
+          }
+        ],
+        "summary": "Drift Status"
+      }
+    },
+    "/monitoring/performance": {
+      "get": {
+        "description": "Etiketli son kay\u0131tlarla ger\u00e7ek performans (yaln\u0131zca etiketliler).\n\nYaln\u0131zca sunulan model ve ayn\u0131 kalibrasyon paketine ait kay\u0131tlar\nkullan\u0131l\u0131r. Etiketsiz kay\u0131tlar \u00f6l\u00e7\u00fcme girmez. Hi\u00e7bir kay\u0131t yaz\u0131lmaz.",
+        "operationId": "performance_status_monitoring_performance_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "last",
+            "required": false,
+            "schema": {
+              "default": 500,
+              "maximum": 10000,
+              "minimum": 1,
+              "title": "Last",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Performance Status Monitoring Performance Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "TraceReadKey": []
+          }
+        ],
+        "summary": "Performance Status"
+      }
+    },
+    "/predict": {
+      "post": {
+        "description": "Tahmini ve varsa OOD uyar\u0131s\u0131n\u0131 \u00fcret; tahmini kal\u0131c\u0131 kaydet.",
+        "operationId": "predict_predict_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/PredictionRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SchemaPredictionRequest"
+                  }
+                ],
+                "description": "Legacy models accept the fixed record format; schema-trained models accept records keyed by the dataset schema (see GET /model/schema)."
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PredictionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "PredictionKey": []
+          }
+        ],
+        "summary": "Predict"
+      }
+    },
+    "/predictions": {
+      "get": {
+        "description": "Tahmin kay\u0131tlar\u0131n\u0131 yeniden eskiye sayfal\u0131 listele (\u00f6zet).\n\nFiltreler iste\u011fe ba\u011fl\u0131d\u0131r; ``since``/``until`` saat dilimi i\u00e7ermelidir\n(\u00f6r. ``2026-01-01T00:00:00Z``). ``total`` filtreye uyan kay\u0131t say\u0131s\u0131d\u0131r.",
+        "operationId": "list_predictions_predictions_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "decision",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "reliable",
+                    "uncertain",
+                    "abstain",
+                    "human_review"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Decision"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model_sha256",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model Sha256"
+            }
+          },
+          {
+            "in": "query",
+            "name": "artifact_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Artifact Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Until"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Predictions Predictions Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "TraceReadKey": []
+          }
+        ],
+        "summary": "List Predictions"
+      }
+    },
+    "/predictions/{request_id}": {
+      "get": {
+        "description": "Yetkili istemciye saklanan tahmin kayd\u0131n\u0131 d\u00f6nd\u00fcr.",
+        "operationId": "get_prediction_trace_predictions__request_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PredictionTraceResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "TraceReadKey": []
+          }
+        ],
+        "summary": "Get Prediction Trace"
+      }
+    },
+    "/registry": {
+      "get": {
+        "description": "Kay\u0131tl\u0131 modelleri ve aktif modeli salt okunur g\u00f6ster.\n\nDosya her istekte yeniden okunur; yerel klas\u00f6r yollar\u0131 d\u00f6nd\u00fcr\u00fclmez.",
+        "operationId": "registry_view_registry_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Registry View Registry Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "TraceReadKey": []
+          }
+        ],
+        "summary": "Registry View"
+      }
+    },
+    "/registry/models": {
+      "get": {
+        "description": "Registry entries, newest registration first (paginated).",
+        "operationId": "list_registry_models_registry_models_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^(registered|active|inactive|retired)$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Registry Models Registry Models Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "TraceReadKey": []
+          }
+        ],
+        "summary": "List Registry Models"
+      }
+    },
+    "/registry/models/{model_sha256}": {
+      "get": {
+        "description": "One registry entry with its event history (no local paths).",
+        "operationId": "registry_model_registry_models__model_sha256__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "model_sha256",
+            "required": true,
+            "schema": {
+              "title": "Model Sha256",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Registry Model Registry Models  Model Sha256  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "TraceReadKey": []
+          }
+        ],
+        "summary": "Registry Model"
+      }
+    },
+    "/runs": {
+      "get": {
+        "description": "Training runs under the runs root (newest first, paginated).",
+        "operationId": "list_runs_runs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Runs Runs Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "TraceReadKey": []
+          }
+        ],
+        "summary": "List Runs"
+      }
+    },
+    "/runs/{run_id}": {
+      "get": {
+        "description": "One run: training metrics and, when present, evaluation report,\ncalibration and fairness summaries.",
+        "operationId": "run_detail_runs__run_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Run Detail Runs  Run Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "TraceReadKey": []
+          }
+        ],
+        "summary": "Run Detail"
+      }
+    },
+    "/what-if": {
+      "post": {
+        "description": "Bir \u00f6zellik de\u011fi\u015fseydi tahmin nas\u0131l de\u011fi\u015firdi? (kay\u0131t tutulmaz)",
+        "operationId": "what_if_query_what_if_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/WhatIfRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SchemaWhatIfRequest"
+                  }
+                ],
+                "description": "Legacy models accept the fixed record format; schema-trained models accept records keyed by the dataset schema (see GET /model/schema)."
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhatIfResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "PredictionKey": []
+          }
+        ],
+        "summary": "What If Query"
+      }
+    }
+  }
+}

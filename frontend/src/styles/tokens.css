@@ -1,0 +1,90 @@
+/*
+ * Design tokens: the single source of visual values for the console.
+ * Blend: Helios (colour roles, 6px radius, status colours), Swiss (type scale,
+ * 12-column grid, left alignment) and Data-Dense (36px rows, 240px sidebar,
+ * 56px top bar). Components use these variables only; no ad-hoc values.
+ * Light theme only; roles are named so a dark theme can be added later.
+ */
+:root {
+  /* Surfaces */
+  --color-bg: #f6f7f9;
+  --color-surface: #ffffff;
+  --color-surface-sunken: #f0f2f5;
+  --color-border: #e1e4e8;
+  --color-border-strong: #c9ced6;
+
+  /* Text */
+  --color-text: #16181d;
+  --color-text-secondary: #4a4f5a;
+  --color-text-muted: #6b7280;
+  --color-text-inverse: #ffffff;
+
+  /* Action */
+  --color-action: #1f5bd8;
+  --color-action-hover: #1a4fbe;
+  --color-action-soft: #eaf0fc;
+  --color-focus: #1f5bd8;
+
+  /* Status (always paired with an icon and a word) */
+  --color-success: #0f7b3e;
+  --color-success-bg: #e8f5ee;
+  --color-warning: #9a6400;
+  --color-warning-bg: #fdf4e3;
+  --color-critical: #c4262e;
+  --color-critical-bg: #fcecec;
+  --color-review: #6741c9;
+  --color-review-bg: #f1ecfb;
+  --color-neutral: #6b7280;
+  --color-neutral-bg: #f0f2f5;
+
+  /* Categorical chart series (distinct from status colours) */
+  --chart-1: #1f5bd8;
+  --chart-2: #0e7c86;
+  --chart-3: #7a6fb0;
+  --chart-4: #b07d2b;
+  --chart-grid: #e1e4e8;
+  --chart-axis: #6b7280;
+
+  /* Typography */
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-kpi: 28px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --leading-tight: 1.25;
+  --leading-normal: 1.5;
+
+  /* Spacing (4px base) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Shape */
+  --radius: 6px;
+  --radius-sm: 4px;
+  --border-width: 1px;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-overlay: 0 4px 16px rgba(16, 24, 40, 0.08);
+
+  /* Density / layout */
+  --sidebar-width: 240px;
+  --topbar-height: 56px;
+  --row-height: 36px;
+  --row-height-compact: 32px;
+  --control-height: 32px;
+  --content-max: 1440px;
+  --panel-width: 440px;
+  --icon-size: 16px;
+
+  /* Motion: colour/opacity only */
+  --transition: 120ms ease-out;
+}

@@ -45,3 +45,6 @@ Thumbs.db
 # Local backups and databases
 *.bak*
 *.db
+
+# Frontend (web console)
+frontend/node_modules/
